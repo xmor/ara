@@ -12,9 +12,19 @@ import io.ara.core.event.EventTrigger;
  * {@link #onComplete} — also when nothing ran: an event dropped because the trigger was busy, an
  * agent that is not registered, an input that failed to render. Those are reported as failed
  * responses whose reason says why; a skip's reason starts with {@link TriggerDispatcher#SKIPPED},
- * so a history can tell "did not run" from "ran and failed". {@code onComplete} runs on the thread
- * that finished the run. Callbacks are best-effort: an exception thrown from one is logged and
- * never affects the run.
+ * so a history can tell "did not run" from "ran and failed".
+ *
+ * <p><b>Threads.</b> {@code onFire} runs on the thread that dispatched the event — the broker's
+ * poll thread for a source's event, the caller's for a {@code publish}, the scheduler's tick
+ * thread for a schedule — so keep it lightweight: a blocked callback delays whatever else that
+ * thread is doing. {@code onComplete} runs on the thread that finished the run (or the deadline
+ * bell's, for a run reported timed out); it may do modest work such as a store update, but its
+ * duration delays the start of the next waiting event of the same trigger. Through a trigger's
+ * lane the stream strictly alternates onFire, onComplete, onFire, ..., so a listener may keep
+ * per-run state across the pair; a manual dispatch ({@code dispatchNow}) holds no lane and may
+ * interleave with it.
+ *
+ * <p>Callbacks are best-effort: an exception thrown from one is logged and never affects the run.
  */
 public interface TriggerListener {
 

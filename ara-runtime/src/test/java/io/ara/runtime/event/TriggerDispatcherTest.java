@@ -201,6 +201,97 @@ class TriggerDispatcherTest {
     }
 
     @Test
+    void aTimeoutFreesTheLaneButKeepsTheMediaUntilTheRunReallyEnds() throws Exception {
+        String pdfId = MediaStore.digestOf(pdf("a.pdf").content());
+        CountDownLatch runMayReadItsMedia = new CountDownLatch(1);
+        List<Boolean> mediaStillThere = new CopyOnWriteArrayList<>();
+        registry.register(AraAgents.deterministic(AgentId.of("slow"), task -> {
+            received.add(task);
+            if (task.input().contains("⟦one⟧")) {
+                // The run outlives its own maxDuration and reads the media only after the
+                // deadline has rung: a model client resolves the refs at each LLM call it makes.
+                try {
+                    runMayReadItsMedia.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                task.media().forEach(ref -> mediaStillThere.add(media.get(ref.mediaId()).isPresent()));
+            }
+            return "done";
+        }));
+        EventFixtures.Recorder recorder = new EventFixtures.Recorder();
+        EventTrigger trigger = trigger("t", "slow", Duration.ofMillis(200));
+        dispatcher.dispatch(trigger, mail("1", "a@x", "one", "", pdf("a.pdf")), recorder);
+
+        waitFor(() -> received.size() == 1);
+        waitFor(() -> recorder.completions.size() == 1);
+        assertTrue(recorder.completions.get(0).failureReason().startsWith("timed out"),
+                "the deadline is reported to the listener");
+        assertTrue(media.get(pdfId).isPresent(),
+                "the run still executes underneath, so its media stay in the store past the deadline");
+
+        // The lane was freed at the deadline: the next event runs while the first run still goes.
+        dispatcher.dispatch(trigger, mail("2", "a@x", "two", ""), recorder);
+        waitFor(() -> received.size() == 2);
+
+        runMayReadItsMedia.countDown();
+        waitFor(() -> media.get(pdfId).isEmpty());
+        assertEquals(List.of(true), mediaStillThere,
+                "the run could still read its own media after the deadline rang");
+    }
+
+    @Test
+    void aRunThatFinishesBeforeItsMaxDurationIsUnaffectedByTheBell() throws Exception {
+        List<byte[]> seen = new CopyOnWriteArrayList<>();
+        registry.register(AraAgents.deterministic(AgentId.of("reader"), task -> {
+            task.media().forEach(ref -> seen.add(media.get(ref.mediaId()).orElseThrow()));
+            return "done";
+        }));
+        EventFixtures.Recorder recorder = new EventFixtures.Recorder();
+        String pdfId = MediaStore.digestOf(pdf("a.pdf").content());
+
+        dispatcher.dispatch(trigger("t", "reader", Duration.ofSeconds(10)),
+                mail("1", "a@x", "one", "", pdf("a.pdf")), recorder);
+
+        waitFor(() -> recorder.completions.size() == 1);
+        assertTrue(recorder.completions.get(0).isSuccess());
+        assertEquals(1, seen.size(), "the agent read the attachment from the media store");
+        assertTrue(media.get(pdfId).isEmpty(), "the media are released once the run really ended");
+    }
+
+    @Test
+    void theBellOfARunThatEndedInTimeLeavesTheQueueAndTheEventWithIt() throws Exception {
+        agent("reader", false);
+        EventFixtures.Recorder recorder = new EventFixtures.Recorder();
+        EventTrigger trigger = trigger("t", "reader", Duration.ofHours(1));
+
+        for (int i = 0; i < 20; i++) {
+            dispatcher.dispatch(trigger, mail(Integer.toString(i), "a@x", "m" + i, "", pdf("a.pdf")), recorder);
+        }
+
+        waitFor(() -> recorder.completions.size() == 20);
+        // A cancelled bell left in the queue would hold its event, attachments included, for the hour.
+        waitFor(() -> dispatcher.pendingBells() == 0);
+        assertEquals(0, dispatcher.pendingBells(), "no cancelled bell is left waiting for its hour");
+    }
+
+    @Test
+    void aQueuedEventStartsOnlyAfterThePreviousOutcomeIsReported() throws Exception {
+        agent("slow", true);
+        EventFixtures.Recorder recorder = new EventFixtures.Recorder();
+        EventTrigger trigger = trigger("t", EventFilter.ANY, "slow", EventTrigger.Concurrency.QUEUE);
+
+        dispatcher.dispatch(trigger, mail("1", "a@x", "one", ""), recorder);
+        waitFor(() -> received.size() == 1);
+        dispatcher.dispatch(trigger, mail("2", "a@x", "two", ""), recorder);
+
+        gate.countDown();
+        waitFor(() -> recorder.completions.size() == 2);
+        assertEquals(List.of("fire t:1", "complete t:1", "fire t:2", "complete t:2"), recorder.order,
+                "through the lane the listener sees onFire/onComplete pairs strictly in order");
+    }
+
+    @Test
     void aThrowingListenerDoesNotBreakTheRun() throws Exception {
         agent("reader", false);
         TriggerListener throwing = new TriggerListener() {

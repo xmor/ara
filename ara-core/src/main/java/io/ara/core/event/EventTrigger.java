@@ -23,7 +23,8 @@ import java.util.Objects;
  *                      ({@code {today}}, {@code {date-1}}, …) and the event tokens
  *                      ({@code {event.subject}}, {@code {event.text}}, {@code {event.data.from}}, …)
  *                      are both available
- * @param maxDuration   a run still going after this long is reported as timed out; {@code null}
+ * @param maxDuration   a run still going after this long is reported as timed out and the trigger
+ *                      accepts the next event — the run itself is not interrupted; {@code null}
  *                      for no limit
  * @param concurrency   what to do with an event that arrives while the previous run of this
  *                      trigger is still going

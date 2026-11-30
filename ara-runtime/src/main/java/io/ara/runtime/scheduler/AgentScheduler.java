@@ -78,6 +78,11 @@ public interface AgentScheduler {
      * Triggers an immediate one-shot execution of the schedule, regardless of
      * its next scheduled fire time.
      *
+     * <p>The returned future tracks the execution to its <em>real</em> end: a {@code maxDuration}
+     * timeout frees the schedule to take the next fire and reports the listener, but it does not
+     * complete this future — the run is not interrupted, and a caller waiting on it gets the
+     * outcome the run actually produced.
+     *
      * @return an {@link AgentFuture} tracking the execution
      * @throws java.util.NoSuchElementException if the schedule is not registered
      */

@@ -48,15 +48,19 @@ final class EventFixtures {
     static final class Recorder implements TriggerListener {
         final List<String> fires = new CopyOnWriteArrayList<>();
         final List<AgentResponse> completions = new CopyOnWriteArrayList<>();
+        /** Every callback in arrival order, as {@code "fire t:1"} / {@code "complete t:1"}. */
+        final List<String> order = new CopyOnWriteArrayList<>();
 
         @Override
         public void onFire(EventTrigger trigger, AraEvent event) {
             fires.add(trigger.id() + ":" + event.id());
+            order.add("fire " + trigger.id() + ":" + event.id());
         }
 
         @Override
         public void onComplete(EventTrigger trigger, AraEvent event, AgentResponse response) {
             completions.add(response);
+            order.add("complete " + trigger.id() + ":" + event.id());
         }
 
         long skipped() {

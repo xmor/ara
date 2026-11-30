@@ -26,8 +26,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Turns "this event matched this trigger" into an agent run: the one place where an event — a
@@ -41,10 +43,12 @@ import java.util.concurrent.TimeoutException;
  *   <li>{@link TriggerListener#onFire}; the target is looked up in the registry.</li>
  *   <li>The {@link AttachmentPolicy} adapts the attachments to that agent; the remaining ones go
  *       into the {@link MediaStore} and travel with the task as {@link MediaRef}s.</li>
- *   <li>The input is rendered ({@link EventInputs}) and the agent runs on a virtual thread, with
- *       the trigger's {@code maxDuration} as a timeout on the <em>wait</em>, not on the run.</li>
- *   <li>On completion: the media are released, {@link TriggerListener#onComplete}, and the lane
- *       starts the next waiting event if there is one.</li>
+ *   <li>The input is rendered ({@link EventInputs}) and the agent runs on a virtual thread. The
+ *       trigger's {@code maxDuration}, when set, schedules a bell on a deadline — a timeout on
+ *       the <em>wait</em>, not on the run.</li>
+ *   <li>At the first of {deadline bell, real completion}: {@link TriggerListener#onComplete} and
+ *       the lane starts the next waiting event if there is one. At the <em>real</em> completion
+ *       only: the media are released (see {@code wire}).</li>
  * </ol>
  *
  * <h2>Why a lane rather than the scheduler's flag</h2>
@@ -65,7 +69,11 @@ import java.util.concurrent.TimeoutException;
  * mail put the same bytes under the same id. Deleting after each run would pull the file from
  * under the other one, so the dispatcher counts how many of its own runs hold each id and deletes
  * on the last release. Media stored by others under the same id (Studio's own uploads) are not
- * counted; such a collision means an identical file in both places, and is accepted.
+ * counted; such a collision means an identical file in both places, and is accepted. The release
+ * happens at the run's real completion, not at its maxDuration deadline: a timed-out run keeps
+ * going underneath and may still be reading its own media — a model client resolves the refs at
+ * every LLM call that carries them — so deleting at the deadline would pull the file from under
+ * a run we are still letting finish.
  *
  * <p>Thread-safe.
  */
@@ -75,6 +83,13 @@ public final class TriggerDispatcher implements AutoCloseable {
 
     /** Start of the failure reason of a dispatch that did not run, so a history can tell it apart. */
     public static final String SKIPPED = "skipped: ";
+
+    /**
+     * Start of the failure reason of a run given up on at its trigger's {@code maxDuration}. The run
+     * was not stopped and may still be executing, so a listener that retries failures must not
+     * retry this one: it would start a second run beside the first.
+     */
+    public static final String TIMED_OUT = "timed out after ";
 
     /**
      * The reason of a {@code SKIP} drop. Its wording predates event triggers — it was the scheduler's
@@ -90,6 +105,13 @@ public final class TriggerDispatcher implements AutoCloseable {
     private final MediaStore media;
     private final AttachmentPolicy attachmentPolicy;
     private final ExecutorService agentExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    /**
+     * The maxDuration bell: one ring per timed-out dispatch, and nothing else. Remove-on-cancel,
+     * because a bell is cancelled at every run that ends in time, and by default a cancelled task
+     * stays queued until its delay expires — holding its {@code Job}, the event with its
+     * attachments, for up to maxDuration after the run ended.
+     */
+    private final ScheduledThreadPoolExecutor timeoutBell = bell();
     private final Map<String, Lane> lanes = new ConcurrentHashMap<>();
     /** Guarded by itself: how many runs of this dispatcher currently hold each media id. */
     private final Map<String, Integer> mediaHolds = new HashMap<>();
@@ -168,9 +190,22 @@ public final class TriggerDispatcher implements AutoCloseable {
     }
 
     /** Stops every run still going and refuses new ones. */
+    private static ScheduledThreadPoolExecutor bell() {
+        ScheduledThreadPoolExecutor bell = new ScheduledThreadPoolExecutor(1,
+                Thread.ofVirtual().name("ara-trigger-timeout-", 0).factory());
+        bell.setRemoveOnCancelPolicy(true);
+        return bell;
+    }
+
+    /** Bells still waiting to ring: one per run going with a maxDuration. For tests. */
+    int pendingBells() {
+        return timeoutBell.getQueue().size();
+    }
+
     @Override
     public void close() {
         agentExecutor.shutdownNow();
+        timeoutBell.shutdownNow();
     }
 
     // ── one run ───────────────────────────────────────────────────────────────
@@ -179,9 +214,10 @@ public final class TriggerDispatcher implements AutoCloseable {
      * Starts {@code job}. {@code lane} is the lane it holds, or {@code null} for a manual run,
      * which holds none and must release none.
      *
-     * <p><b>Checklist.</b> Every exit must end in exactly one {@link #finish}: the agent-missing
-     * branch, the synchronous-failure catch, and the completion callback. A missing one leaves the
-     * lane running forever and the trigger never fires again; a doubled one fires its listener twice.
+     * <p><b>Checklist.</b> Every exit must end in exactly one {@link #claimLane}: the agent-missing
+     * branch and the synchronous-failure catch (both through {@link #finish}), and then the bell
+     * or the completion callback — whichever comes first. A missing claim leaves the lane running
+     * forever and the trigger never fires again; a doubled one fires its listener twice.
      */
     private AgentFuture run(Job job, Lane lane) {
         EventTrigger trigger = job.trigger();
@@ -200,16 +236,7 @@ public final class TriggerDispatcher implements AutoCloseable {
                 task = task.withMedia(List.copyOf(refs));
             }
             AgentFuture future = AraAgents.executeAsync(agent.get(), task, agentExecutor);
-            CompletableFuture<AgentResponse> outcome = future.async();
-            if (trigger.maxDuration() != null) {
-                // The timeout completes this very future (orTimeout mutates it), so it must be
-                // attached before the completion callback: the callback then sees the
-                // TimeoutException and releases the lane like any other outcome. The run itself is
-                // not interrupted — it keeps going underneath — but the trigger is not wedged.
-                outcome.orTimeout(trigger.maxDuration().toMillis(), TimeUnit.MILLISECONDS);
-            }
-            String taskId = task.taskId();
-            outcome.whenComplete((response, error) -> finish(job, lane, refs, outcomeOf(trigger, taskId, response, error)));
+            wire(job, lane, refs, future.async(), task.taskId());
             return future;
         } catch (Throwable t) {
             // Policy, media store, template or executor failed before the run started. Without this
@@ -219,9 +246,71 @@ public final class TriggerDispatcher implements AutoCloseable {
         }
     }
 
-    /** Releases media and lane, reports the outcome, and starts the next waiting event. */
+    /**
+     * The synchronous exits — the agent is missing, the dispatch failed before the run started —
+     * where there is nothing to abandon: media, lane and report all close at once.
+     */
     private AgentResponse finish(Job job, Lane lane, List<MediaRef> refs, AgentResponse response) {
         release(refs);
+        return finishLane(job, lane, response);
+    }
+
+    /**
+     * The two clocks of a run that has started.
+     *
+     * <p>The lane and the listener have one clock: the first of the run's real completion and
+     * the trigger's maxDuration bell frees the lane, reports the outcome and starts the next
+     * waiting event; the CAS in {@link #claimLane} is the "exactly once" the checklist above
+     * promises, now that two callers race for it. A scheduled bell rather than
+     * {@code CompletableFuture.orTimeout}, which completed the very future the caller of
+     * {@code dispatchNow} holds: their future would die at the deadline instead of tracking the
+     * run, and fusing the deadline into the future's completion is what fused it into the media
+     * release — the one event the old code reacted to, deleting the file while the run kept
+     * going underneath.
+     *
+     * <p>The media have the other clock: released at the run's <em>real</em> completion, never
+     * at the deadline. A timed-out run is not interrupted and may still be reading its own
+     * media afterwards — a model client resolves the refs at every LLM call that carries them,
+     * and a ReAct loop makes several.
+     */
+    private void wire(Job job, Lane lane, List<MediaRef> refs, CompletableFuture<AgentResponse> outcome,
+                      String taskId) {
+        EventTrigger trigger = job.trigger();
+        AtomicBoolean laneTaken = new AtomicBoolean();
+        ScheduledFuture<?> bell = trigger.maxDuration() == null
+                ? null
+                : timeoutBell.schedule(
+                        () -> claimLane(job, lane, laneTaken, timeoutOf(trigger, taskId)),
+                        trigger.maxDuration().toMillis(), TimeUnit.MILLISECONDS);
+        outcome.whenComplete((response, error) -> {
+            if (bell != null) {
+                bell.cancel(false);
+            }
+            release(refs);
+            claimLane(job, lane, laneTaken, outcomeOf(trigger, taskId, response, error));
+        });
+    }
+
+    /**
+     * The one site that frees the lane and reports the outcome: the first of {deadline bell,
+     * real completion} to claim the CAS runs it, the loser is a no-op.
+     */
+    private void claimLane(Job job, Lane lane, AtomicBoolean laneTaken, AgentResponse response) {
+        if (!laneTaken.compareAndSet(false, true)) {
+            return;
+        }
+        finishLane(job, lane, response);
+    }
+
+    /**
+     * Reports the outcome, frees the lane, and starts the next waiting event.
+     *
+     * <p>The report precedes the next start on purpose: through a trigger's lane the listener
+     * sees onFire, onComplete, onFire, ... in strict alternation and may keep per-run state
+     * across the pair. The price is that a slow {@code onComplete} delays the next waiting
+     * event of the same trigger — {@link TriggerListener}'s javadoc carries that contract.
+     */
+    private AgentResponse finishLane(Job job, Lane lane, AgentResponse response) {
         Job next = lane == null ? null : nextOrIdle(lane);
         notifyComplete(job, response);
         logOutcome(job.trigger(), response);
@@ -252,13 +341,15 @@ public final class TriggerDispatcher implements AutoCloseable {
         if (response != null) {
             return response;
         }
-        if (error instanceof TimeoutException) {
-            return AgentResponse.failure(taskId, trigger.target(),
-                    "timed out after " + trigger.maxDuration() + ": the run may still be executing underneath",
-                    Duration.ZERO);
-        }
         return AgentResponse.failure(taskId, trigger.target(),
                 "execution failed unexpectedly: " + (error == null ? "no response" : error.getMessage()),
+                Duration.ZERO);
+    }
+
+    /** The outcome the deadline bell reports: the run is given up on, not stopped. */
+    private static AgentResponse timeoutOf(EventTrigger trigger, String taskId) {
+        return AgentResponse.failure(taskId, trigger.target(),
+                TIMED_OUT + trigger.maxDuration() + ": the run may still be executing underneath",
                 Duration.ZERO);
     }
 

@@ -346,7 +346,16 @@ what a restart interrupted.
 **Overlap.** A trigger never runs twice at once. `Concurrency.SKIP` drops an event that finds
 the previous run going (what a schedule does); `Concurrency.QUEUE` keeps it, in order, up to
 100 waiting. `TriggerListener` (`.triggerListener(...)`) sees one `onFire` and one
-`onComplete` per event, skips included (reason starting with `skipped: `).
+`onComplete` per event, skips included (reason starting with `skipped: `), strictly
+alternating per trigger.
+
+**Run timeout.** A trigger with a `maxDuration` reports a run still going past the deadline as
+a failure ("timed out …") and is free to take the next event — the run is not interrupted, it
+keeps going underneath, and its attachments stay in the media store until it really ends,
+because it may still be reading them. A future held from `redeliver` (or from the scheduler's
+`triggerNow`) likewise waits for the real outcome, past the deadline. The reported reason starts
+with `timed out after ` (`TriggerDispatcher.TIMED_OUT`): a listener that retries failures should
+not retry this one, since the first run may still be going.
 
 **Schedules are triggers too.** `LocalAgentScheduler` keeps its clock, and hands each tick — an
 `ara.schedule.tick` event from `ara://schedule/<id>` — to the same `TriggerDispatcher` the
