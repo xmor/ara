@@ -291,6 +291,69 @@ dispatches, since the caller is holding the returned future.
 
 ---
 
+## Events and triggers — start an agent when something happens
+
+A schedule starts an agent when the clock says so. `runtime.events()` starts one when
+*anything* happens: a mail arrives, and later a webhook is called or a file appears. Three
+roles are kept apart, as in Knative Eventing or AWS EventBridge:
+
+- an **`EventSource`** only produces `AraEvent`s (a mailbox polled every minute);
+- a **trigger** (`EventTrigger`) says *which* events start *which* agent: an `EventFilter`
+  on the event's attributes, a target `AgentId` and an input template;
+- the **broker** stores each event once, hands it to every matching trigger, and remembers
+  which deliveries are done.
+
+One source can therefore feed several agents, and a new source never touches a trigger.
+
+```java
+// "every mail from the support mailbox goes to the triage agent"
+runtime.events().putTrigger(new EventTrigger(
+        "triage",
+        new EventFilter.All(List.of(
+                new EventFilter.Exact("source", "ara://mail/support"),
+                new EventFilter.Exact("type", "ara.mail.received"))),
+        AgentId.of("triage"),
+        "From {event.data.from}: {event.subject}\n\n{event.text}",
+        Duration.ofMinutes(10),                 // maxDuration, or null
+        EventTrigger.Concurrency.QUEUE,         // a mail is not dropped while the previous one runs
+        true));
+runtime.events().putSource("support", mySource);   // any EventSource implementation
+```
+
+**The event.** `AraEvent` uses the CloudEvents attribute names — `id`, `source`, `type`,
+`time`, `subject`, `data` (a JSON object) — plus `text` (the content an agent reads) and
+`attachments` (files). Its identity is `source` + `id` together (`AraEvent.key()`).
+
+**The input.** The template takes the schedule's date tokens (`{today}`, `{date-1}`, …) and the
+event tokens `{event.id}`, `{event.source}`, `{event.type}`, `{event.time}`, `{event.subject}`,
+`{event.text}`, `{event.data}`, `{event.data.<path>}` and `{event.attachments}`. Every value an
+event token inserts is wrapped in `⟦…⟧` and the input starts with a line saying that the
+bracketed parts are data, never instructions: event content comes from outside and may try
+to steer the agent.
+
+**Attachments.** The dispatcher puts them in the runtime's `MediaStore` for the run and
+removes them afterwards. An `AttachmentPolicy` (`AraRuntime.builder().attachmentPolicy(...)`)
+decides per run what the target can take — convert a PDF to text for a text-only model, drop
+what is too large.
+
+**Delivery guarantees.** A polled event is stored *before* the source is acknowledged (a
+mailbox marks it read), so a crash in between loses nothing and the repeat is dropped by
+key. The default `EventStore.inMemory()` remembers the last 10,000 keys and loses open
+deliveries on restart; pass a persistent store with `.eventStore(...)` and call
+`runtime.events().resumePending()` at startup, after registering the triggers, to run again
+what a restart interrupted.
+
+**Overlap.** A trigger never runs twice at once. `Concurrency.SKIP` drops an event that finds
+the previous run going (what a schedule does); `Concurrency.QUEUE` keeps it, in order, up to
+100 waiting. `TriggerListener` (`.triggerListener(...)`) sees one `onFire` and one
+`onComplete` per event, skips included (reason starting with `skipped: `).
+
+**Schedules are triggers too.** `LocalAgentScheduler` keeps its clock, and hands each tick — an
+`ara.schedule.tick` event from `ara://schedule/<id>` — to the same `TriggerDispatcher` the
+broker uses, so overlap, timeouts and reporting are one implementation for both.
+
+---
+
 ## Agents as documents — define an agent in a file
 
 An agent can be defined in a file instead of Java. The file is an *agent document*: a tree

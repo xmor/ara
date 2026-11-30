@@ -384,7 +384,7 @@ case is covered.
 | 1 | [Quick start](#quick-start--60-seconds-no-api-key) + [Runnable examples](#runnable-examples) | Run your first agent offline, then read the example closest to your goal |
 | 2 | [Tool calling](docs/TOOLS.md) | Give an agent a tool, with parallel dispatch on virtual threads |
 | 3 | [Contracts & processors](docs/CONTRACTS.md) | Validate, sanitise and transform I/O without spending tokens; `PromptShaper`, multimodal input |
-| 4 | [Configuration reference](docs/CONFIGURATION.md) | Every `AgentConfig` and `LlmProfile` field: sessions, concurrency, cancellation, instance context, scheduling, and defining an agent in a file |
+| 4 | [Configuration reference](docs/CONFIGURATION.md) | Every `AgentConfig` and `LlmProfile` field: sessions, concurrency, cancellation, instance context, scheduling, events and triggers, and defining an agent in a file |
 | 5 | [RAG & human-in-the-loop](docs/HITL-AND-RAG.md) | Knowledge bases (in-memory or Qdrant), retrieval as a strategy vs. a tool, approval gates and notifiers |
 | 6 | [Providers & resilience](docs/PROVIDERS.md) | Real endpoints (OpenAI / Anthropic / Ollama / Mistral / compatible), failover, circuit breaker, I/O logging, OpenTelemetry |
 | 7 | [Advanced usage](docs/ADVANCED.md) | Custom strategies and extension points |

@@ -25,6 +25,9 @@ import io.ara.runtime.hitl.ApprovalResumer;
 import io.ara.runtime.llm.InstrumentedLlmClient;
 import io.ara.runtime.memory.EvictionPolicy;
 import io.ara.runtime.memory.SlidingWindowMemoryManager;
+import io.ara.runtime.event.EventBroker;
+import io.ara.runtime.event.LocalEventBroker;
+import io.ara.runtime.event.TriggerDispatcher;
 import io.ara.runtime.scheduler.AgentScheduler;
 import io.ara.runtime.scheduler.LocalAgentScheduler;
 import io.ara.runtime.stubs.InMemoryMemoryManager;
@@ -92,14 +95,18 @@ final class RuntimeAssembler {
         AgentFactory agentFactory = buildAgentFactory(
                 instrumentedClients, planner, perAgentToolRegistry, messageBus, memFactory, registry, cfg,
                 approvalResumer == null ? checkpoint -> { } : approvalResumer::watch);
-        AgentScheduler scheduler = new LocalAgentScheduler(registry, b.scheduleExecutionListener);
+        // One dispatcher for the scheduler's ticks and the broker's events: overlap, timeout and
+        // reporting are then one implementation, whatever started the run.
+        TriggerDispatcher dispatcher = new TriggerDispatcher(registry, b.mediaStore, b.attachmentPolicy);
+        AgentScheduler scheduler = new LocalAgentScheduler(dispatcher, b.scheduleExecutionListener);
+        EventBroker events = new LocalEventBroker(dispatcher, b.eventStore, b.triggerListener);
         if (approvalResumer != null) {
             approvalResumer.recover();   // after a restart, the questions the checkpoints still hold
         }
         AraRuntime runtime = new AraRuntime(cfg, agentFactory, registry, lifecycle, b.agentProvider, scheduler, ctxStore,
                 b.approvalGate, b.temporaryScopeRegistry, b.abacPolicyEngine,
                 instrumentedClients, discoveryRegistry(perAgentRegistries),
-                Map.copyOf(b.namedRetrievers));
+                Map.copyOf(b.namedRetrievers), dispatcher, events);
         runtime.wrapRegisteredLlmClientsWith(client -> new InstrumentedLlmClient(client, b.telemetry));
         if (b.namedClients.isEmpty() && !b.defaultClientExplicit) {
             runtime.adoptFirstRegisteredAsDefaultWith(id -> {

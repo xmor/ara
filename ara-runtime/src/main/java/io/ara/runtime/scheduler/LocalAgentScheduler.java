@@ -1,32 +1,33 @@
 package io.ara.runtime.scheduler;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.ara.core.agent.AgentFuture;
 import io.ara.core.agent.AgentResponse;
 import io.ara.core.agent.AgentSchedule;
 import io.ara.core.agent.AgentSchedule.Trigger;
-import io.ara.core.agent.AgentTask;
-import io.ara.core.agent.AraAgent;
-import io.ara.core.agent.AraAgents;
-import io.ara.core.common.AgentId;
+import io.ara.core.event.AraEvent;
+import io.ara.core.event.EventFilter;
+import io.ara.core.event.EventTrigger;
 import io.ara.runtime.agent.AgentRegistry;
+import io.ara.runtime.event.TriggerDispatcher;
+import io.ara.runtime.event.TriggerListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.Duration;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Single-JVM implementation of {@link AgentScheduler} (ADR-032).
@@ -36,16 +37,27 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * For persistence and distributed coordination see {@code DistributedAgentScheduler}
  * in {@code ara-cluster} (ADR-031).
  *
- * <p>Execution is fire-and-forget: each trigger calls
- * {@link AraAgents#executeAsync(AraAgent, AgentTask, java.util.concurrent.Executor)} and
- * logs the outcome. If the agent is not found in the registry the trigger is
- * skipped with a warning.
+ * <p>Execution is fire-and-forget: each tick is an {@link AraEvent} of type {@value #TICK_TYPE}
+ * from the schedule's own clock source ({@code ara://schedule/<id>}), handed to a
+ * {@link TriggerDispatcher} together with the schedule seen as an {@link EventTrigger}. The
+ * dispatcher is the same one the event broker uses for mails and every other event source, so
+ * overlap, run timeout, missing agent and reporting are a single implementation for all of them.
+ * This class keeps what is a clock's alone: deciding <em>when</em> a schedule fires.
+ *
+ * <p><b>2026-11-30 — the run moved to the dispatcher.</b> Until then this class also started the
+ * agent itself, with its own executor and its own per-schedule overlap flag. When events other
+ * than ticks had to start agents too, the choice was between copying that half (two overlap rules,
+ * two timeout implementations, two listener contracts to keep in step) or sharing it. It is shared:
+ * the overlap flag became the dispatcher's per-trigger lane, which behaves as the flag did for a
+ * schedule ({@code SKIP}) and can also queue for a source whose events must not be dropped. The
+ * notes below that speak of the agent executor and of the overlap flag describe the same rules,
+ * now enforced there; they are kept because the reasons have not changed.
  *
  * <p><b>P2, 2026-09-22 — two executors, not one.</b> {@link #tickExecutor} is a small,
  * fixed-size pool whose only job is deciding <em>when</em> to fire (the {@code
  * scheduleAtFixedRate}/{@code schedule} calls in {@link #scheduleJob}/{@link
- * #scheduleCron}); {@link #agentExecutor} is a separate, unbounded virtual-thread-per-task
- * executor that actually runs the agent ({@link #fire}'s {@code AraAgents.executeAsync}
+ * #scheduleCron}); the dispatcher's agent executor is a separate, unbounded virtual-thread-per-task
+ * executor that actually runs the agent (the dispatcher's {@code AraAgents.executeAsync}
  * call). Before this they were the same fixed-size pool (sized {@code max(2,
  * availableProcessors())}): enough concurrent long-running agent executions filled every
  * worker, leaving nothing to fire the next tick on time — a scheduler starving its own
@@ -87,7 +99,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * note gives: {@link #scheduleJob} never blocks.
  *
  * <p><b>2026-09-30 — a schedule never overlaps with itself.</b> A tick whose previous run is
- * still executing is skipped. {@link #agentExecutor} is a virtual-thread-per-task executor with
+ * still executing is skipped. the dispatcher's agent executor is a virtual-thread-per-task executor with
  * no ceiling, so before this an agent that outlasted its own interval was launched again on every
  * tick: a 1s agent on a 50ms interval was measured starting 22 concurrent executions in 1.1s,
  * each one a full agent run with its own LLM calls, sessions and tool dispatches, all of them
@@ -107,38 +119,35 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * is a different thing from "no ceiling". So one honest rule is applied unconditionally, and
  * whoever needs coalescing adds it with a real second caller in hand.
  *
- * <p><b>Checklist.</b> {@link Entry#inFlight()} must travel with the schedule id through every
- * mutation — that is what {@link Entry#withFuture} is for, and every site that swaps a {@link
- * ScheduledFuture} goes through it. A fresh {@link AtomicBoolean} at any such site would leave
- * the running execution's release pointed at an orphaned flag while the schedule's new flag reads
- * idle, silently restoring the unbounded overlap this exists to prevent.
+ * <p><b>Checklist.</b> The overlap state lives in the dispatcher's lane, keyed by schedule id, and
+ * survives {@link #register}, {@link #pause} and {@link #resume} by construction. Only {@link
+ * #cancel} drops it ({@link TriggerDispatcher#forget}), so that a schedule registered again under a
+ * cancelled id starts afresh — as it always has. A new path that removes a schedule must forget its
+ * lane too, or a later schedule with that id would wait on a run that is no longer its own.
  */
 public final class LocalAgentScheduler implements AgentScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(LocalAgentScheduler.class);
 
-    private final AgentRegistry            registry;
+    /** The type of every tick event. */
+    public static final String TICK_TYPE = "ara.schedule.tick";
+
     private final ScheduledExecutorService tickExecutor;
-    private final ExecutorService          agentExecutor;
-    private final ScheduleExecutionListener listener;
+    private final TriggerDispatcher        dispatcher;
+    /** Whether {@link #stop} closes the dispatcher: only one this scheduler built for itself. */
+    private final boolean                  ownsDispatcher;
+    private final TriggerListener          listener;
 
     /**
-     * The AgentSchedule definition, its active {@link ScheduledFuture} ({@code null} when paused)
-     * and the overlap flag guarding this id.
+     * The AgentSchedule definition and its active {@link ScheduledFuture} ({@code null} when paused).
      *
-     * <p><b>Thread-safe.</b> The two reference components never change after construction; only
-     * the {@link AtomicBoolean} inside {@link #inFlight()} is mutable, and it is mutated solely
-     * through its own CAS / {@code set}.
+     * <p><b>Immutable.</b>
      */
-    private record Entry(AgentSchedule schedule, ScheduledFuture<?> future, AtomicBoolean inFlight) {
+    private record Entry(AgentSchedule schedule, ScheduledFuture<?> future) {
 
-        /**
-         * The same schedule with a different job state, keeping the overlap flag. Every site that
-         * installs, cancels or replaces a {@link ScheduledFuture} must build its new Entry here
-         * rather than calling the canonical constructor — see the class javadoc's checklist.
-         */
+        /** The same schedule with a different job state. */
         Entry withFuture(ScheduledFuture<?> replacement) {
-            return new Entry(schedule, replacement, inFlight);
+            return new Entry(schedule, replacement);
         }
     }
 
@@ -156,12 +165,26 @@ public final class LocalAgentScheduler implements AgentScheduler {
      * @param listener the listener to notify, or {@code null} for no notifications
      */
     public LocalAgentScheduler(AgentRegistry registry, ScheduleExecutionListener listener) {
-        this.registry = Objects.requireNonNull(registry, "registry must not be null");
-        this.listener = listener;
+        this(new TriggerDispatcher(Objects.requireNonNull(registry, "registry must not be null")), true, listener);
+    }
+
+    /**
+     * Creates a scheduler whose runs go through {@code dispatcher}, shared with an event broker.
+     * The dispatcher is not closed by {@link #stop}: its owner closes it.
+     *
+     * @param listener the listener to notify, or {@code null} for no notifications
+     */
+    public LocalAgentScheduler(TriggerDispatcher dispatcher, ScheduleExecutionListener listener) {
+        this(Objects.requireNonNull(dispatcher, "dispatcher must not be null"), false, listener);
+    }
+
+    private LocalAgentScheduler(TriggerDispatcher dispatcher, boolean ownsDispatcher, ScheduleExecutionListener listener) {
+        this.dispatcher = dispatcher;
+        this.ownsDispatcher = ownsDispatcher;
+        this.listener = adapt(listener);
         this.tickExecutor = Executors.newScheduledThreadPool(
                 Math.max(2, Runtime.getRuntime().availableProcessors()),
                 Thread.ofVirtual().name("ara-scheduler-tick-", 0).factory());
-        this.agentExecutor = Executors.newVirtualThreadPerTaskExecutor();
     }
 
     // ── AgentScheduler ────────────────────────────────────────────────────────
@@ -185,13 +208,9 @@ public final class LocalAgentScheduler implements AgentScheduler {
                 existing.future().cancel(false);
             }
             // A re-registration replaces the definition but must not orphan a run of the previous
-            // one: that run still holds the old flag and will release it on completion, so the
-            // new definition keeps waiting on that same flag rather than starting a second,
-            // unblocked execution alongside it.
-            AtomicBoolean inFlight = existing != null
-                    ? existing.inFlight()
-                    : new AtomicBoolean();
-            return new Entry(schedule, future, inFlight);
+            // one: the dispatcher's lane is keyed by the schedule id, not by this Entry, so the new
+            // definition keeps waiting on that run rather than starting a second one beside it.
+            return new Entry(schedule, future);
         });
         log.info("[Scheduler] registered '{}' trigger={} active={}",
                 schedule.scheduleId(), describe(schedule.trigger()), schedule.active());
@@ -243,6 +262,7 @@ public final class LocalAgentScheduler implements AgentScheduler {
         if (removed.future() != null) {
             removed.future().cancel(false);
         }
+        dispatcher.forget(scheduleId);
         log.info("[Scheduler] cancelled '{}'", scheduleId);
     }
 
@@ -253,8 +273,8 @@ public final class LocalAgentScheduler implements AgentScheduler {
         // A manual trigger is an explicit one-off request, not a tick: it dispatches even if the
         // schedule's previous run is still in flight, because the caller is holding the returned
         // AgentFuture and silently dropping their request would strand it. The overlap guard
-        // below belongs to recurring ticks only.
-        return dispatch(schedule, null);
+        // belongs to recurring ticks only.
+        return dispatcher.dispatchNow(asTrigger(schedule), tick(schedule, true), listener);
     }
 
     @Override
@@ -288,7 +308,9 @@ public final class LocalAgentScheduler implements AgentScheduler {
             if (e.future() != null) e.future().cancel(false);
         });
         tickExecutor.shutdownNow();
-        agentExecutor.shutdownNow();
+        if (ownsDispatcher) {
+            dispatcher.close();
+        }
         log.info("[Scheduler] stopped");
     }
 
@@ -369,7 +391,7 @@ public final class LocalAgentScheduler implements AgentScheduler {
      * <p>P1, 2026-09-22: an uncaught exception thrown from a {@code scheduleAtFixedRate} task
      * silently cancels every future execution of that periodic task — a documented {@link
      * java.util.concurrent.ScheduledThreadPoolExecutor} pitfall, not a hypothetical one, since
-     * {@link #fire} can throw synchronously (a malformed {@code inputTemplate}, the executor
+     * {@link #fire} can throw synchronously (a schedule id that cannot be put in a URI, a listener
      * rejecting a submission during shutdown) even though the agent's own execution is
      * fire-and-forget. An uncaught exception from the cron path's one-shot {@code schedule()}
      * call similarly vanishes with nothing ever observing it, which stops the reschedule step
@@ -394,184 +416,75 @@ public final class LocalAgentScheduler implements AgentScheduler {
     }
 
     /**
-     * A recurring tick: dispatches, unless this schedule's previous run is still executing, in
-     * which case the tick is dropped.
+     * A recurring tick: hands the schedule's tick to the dispatcher, which drops it if the
+     * schedule's previous run is still executing (the trigger's {@code SKIP} concurrency). A tick
+     * for a schedule cancelled between the job firing and here goes through as a one-off, holding
+     * no lane — there is nothing left for it to overlap.
      */
-    private AgentFuture fire(AgentSchedule schedule) {
-        // Acquired first, and only when the entry is still present: a tick for a schedule that was
-        // cancelled between the job firing and here must not be reported as overlapping anything.
-        // Reading the Entry and then CASing its own AtomicBoolean is safe without holding the
-        // map's per-bin lock — the worst case is acting on an Entry that a concurrent cancel just
-        // detached, which is exactly the "nothing to overlap" outcome anyway. Acquiring *outside*
-        // the bin lock is deliberate: a dispatch must never serialize unrelated schedule ids.
-        Entry entry = entries.get(schedule.scheduleId());
-        if (entry != null && !entry.inFlight().compareAndSet(false, true)) {
-            return skipped(schedule);
-        }
-        return dispatch(schedule, entry != null ? entry.inFlight() : null);
-    }
-
-    /**
-     * Announces and hands {@code schedule} to its agent. {@code inFlight} is the overlap flag
-     * this dispatch acquired, or {@code null} for a dispatch that did not (a manual trigger, or a
-     * tick whose schedule was cancelled mid-fire) and therefore must not release anything.
-     *
-     * <p>{@link #notifyFire} lives here rather than in {@link #fire} so that a manual
-     * {@link #triggerNow} keeps announcing itself exactly as it did when it shared the tick path,
-     * and so a skip can announce before it explains.
-     *
-     * <p><b>Checklist.</b> Every exit that returns <em>without</em> attaching a completion
-     * callback must release {@code inFlight}; the three that do are the synchronous-dispatch
-     * catch, the agent-not-found branch, and {@link #onFireOutcome} for the async path. Missing
-     * one leaves the flag set forever and silently stops the schedule from ever firing again.
-     */
-    private AgentFuture dispatch(AgentSchedule schedule, AtomicBoolean inFlight) {
-        notifyFire(schedule.scheduleId(), schedule.agentId());
-        log.debug("[Scheduler] firing '{}' agent={}", schedule.scheduleId(), schedule.agentId().value());
-        return registry.findById(schedule.agentId())
-                .map(agent -> {
-                    AgentFuture future;
-                    try {
-                        // The template renders here, at fire time: a date written when the schedule
-                        // was registered would be off by however long it has been ticking since.
-                        AgentTask task = AgentTask.of(InputTemplates.render(schedule.inputTemplate()));
-                        future = AraAgents.executeAsync(agent, task, agentExecutor);
-                        CompletableFuture<AgentResponse> outcome = future.async();
-                        if (schedule.maxDuration() != null) {
-                            // The timeout completes this very future (orTimeout mutates it), so it
-                            // must be attached before the completion callback: when the oven bell
-                            // rings, the callback sees the TimeoutException and releases the
-                            // overlap flag like any other terminal outcome. The underlying run is
-                            // not interrupted — it keeps going underneath, and a still-hung run
-                            // holds its session busy (SessionBusyPolicy may refuse the next
-                            // ticks), but the schedule itself is not wedged for ever.
-                            outcome.orTimeout(schedule.maxDuration().toMillis(), TimeUnit.MILLISECONDS);
-                        }
-                        outcome.whenComplete((r, ex) -> onFireOutcome(schedule, task, inFlight, r, ex));
-                    } catch (Throwable t) {
-                        // Task construction / dispatch failed synchronously — before whenComplete
-                        // was ever registered. Without this catch, onFire would have already fired
-                        // with no matching onComplete ever following it: a schedule with a blank
-                        // inputTemplate (AgentSchedule does not validate it) would violate the
-                        // listener's "one onFire, one onComplete" contract on every single tick.
-                        release(inFlight);
-                        AgentResponse failure = AgentResponse.failure(
-                                "scheduler-" + schedule.scheduleId(),
-                                schedule.agentId(),
-                                "scheduled execution failed to dispatch: " + t.getMessage(),
-                                Duration.ZERO);
-                        notifyComplete(schedule.scheduleId(), failure);
-                        log.warn("[Scheduler] '{}' failed to dispatch: {}", schedule.scheduleId(), t.getMessage());
-                        future = AgentFuture.completed(failure);
-                    }
-                    return future;
-                })
-                .orElseGet(() -> {
-                    release(inFlight);
-                    log.warn("[Scheduler] agent {} not found for schedule '{}' — skipping",
-                            schedule.agentId().value(), schedule.scheduleId());
-                    AgentResponse failure = AgentResponse.failure(
-                            "scheduler-" + schedule.scheduleId(),
-                            schedule.agentId(),
-                            "agent not found",
-                            Duration.ZERO);
-                    notifyComplete(schedule.scheduleId(), failure);
-                    return AgentFuture.completed(failure);
-                });
-    }
-
-    /**
-     * Reports a tick that was dropped because the previous run of the same schedule is still
-     * executing.
-     *
-     * <p>The skip is announced with {@link #notifyFire} before {@link #notifyComplete}, so the
-     * listener's one-fire/one-completion pairing holds on this path too — a dropped tick is
-     * reported as a completion whose failure reason says why, never as a silent tick with no
-     * outcome. This is the same shape as the agent-not-found path, which announces a fire and
-     * then reports that nothing was dispatched.
-     *
-     * <p>Logged at debug rather than warn: a schedule whose agent is simply slower than its own
-     * interval skips every single tick, and a warn line per tick would flood the log with a
-     * condition that is working as intended. The listener is where an application that cares
-     * opts in to visibility.
-     */
-    private AgentFuture skipped(AgentSchedule schedule) {
-        log.debug("[Scheduler] '{}' skipped — previous run still in flight", schedule.scheduleId());
-        notifyFire(schedule.scheduleId(), schedule.agentId());
-        AgentResponse failure = AgentResponse.failure(
-                "scheduler-" + schedule.scheduleId(),
-                schedule.agentId(),
-                "skipped: previous run of this schedule is still in flight",
-                Duration.ZERO);
-        notifyComplete(schedule.scheduleId(), failure);
-        return AgentFuture.completed(failure);
-    }
-
-    /** Clears the overlap flag so the schedule's next tick is eligible to run again. */
-    private static void release(AtomicBoolean inFlight) {
-        if (inFlight != null) {
-            inFlight.set(false);
-        }
-    }
-
-    /** Reports the terminal outcome of a dispatched execution — the normal-path counterpart
-     *  of the synchronous-dispatch-failure handling in {@link #dispatch}, and the release site
-     *  for the happy path's overlap flag. */
-    private void onFireOutcome(AgentSchedule schedule, AgentTask task, AtomicBoolean inFlight,
-                               AgentResponse r, Throwable ex) {
-        release(inFlight);
-        AgentResponse outcome = r;
-        if (outcome == null && ex instanceof TimeoutException timeout) {
-            // The oven bell, not the run: the run itself has no say yet — it may still, in fact,
-            // be going. The listener sees a failure with a reason that says so.
-            outcome = AgentResponse.failure(
-                    task.taskId(),
-                    schedule.agentId(),
-                    "timed out after " + schedule.maxDuration() + ": the run may still be executing underneath",
-                    Duration.ZERO);
-        } else if (outcome == null && ex != null) {
-            outcome = AgentResponse.failure(
-                    task.taskId(),
-                    schedule.agentId(),
-                    "scheduled execution failed unexpectedly: " + ex.getMessage(),
-                    Duration.ZERO);
-        }
-        notifyComplete(schedule.scheduleId(), outcome);
-        if (ex != null) {
-            log.warn("[Scheduler] '{}' threw: {}", schedule.scheduleId(), ex.getMessage());
-        } else if (r.isSuccess()) {
-            log.debug("[Scheduler] '{}' completed successfully", schedule.scheduleId());
+    private void fire(AgentSchedule schedule) {
+        AraEvent tick = tick(schedule, false);
+        if (entries.containsKey(schedule.scheduleId())) {
+            dispatcher.dispatch(asTrigger(schedule), tick, listener);
         } else {
-            log.warn("[Scheduler] '{}' failed: {}", schedule.scheduleId(), r.failureReason());
-        }
-    }
-
-    // ── listener ────────────────────────────────────────────────────────────────
-
-    /**
-     * Best-effort {@link ScheduleExecutionListener#onFire}: a faulty listener must never
-     * break the fire it is observing nor stall the scheduling thread it runs on.
-     */
-    private void notifyFire(String scheduleId, AgentId agentId) {
-        if (listener == null) return;
-        try {
-            listener.onFire(scheduleId, agentId);
-        } catch (Throwable t) {
-            log.error("[Scheduler] onFire listener for '{}' threw — ignored", scheduleId, t);
+            dispatcher.dispatchNow(asTrigger(schedule), tick, listener);
         }
     }
 
     /**
-     * Best-effort {@link ScheduleExecutionListener#onComplete}: a faulty listener must
-     * never affect the agent run it reports on.
+     * A schedule seen as an event trigger: it reacts to its own clock's ticks only, drops a tick
+     * that finds the previous run still going, and keeps the schedule's input and timeout.
+     *
+     * <p><b>Checklist.</b> A field added to {@link AgentSchedule} that changes how a run happens
+     * must be carried here, or the dispatcher will not see it.
      */
-    private void notifyComplete(String scheduleId, AgentResponse response) {
-        if (listener == null) return;
+    static EventTrigger asTrigger(AgentSchedule schedule) {
+        return new EventTrigger(
+                schedule.scheduleId(),
+                new EventFilter.Exact("source", clockSource(schedule.scheduleId()).toString()),
+                schedule.agentId(),
+                schedule.inputTemplate(),
+                schedule.maxDuration(),
+                EventTrigger.Concurrency.SKIP,
+                schedule.active());
+    }
+
+    /** The event a tick is: from the schedule's own clock, carrying only when it happened. */
+    private static AraEvent tick(AgentSchedule schedule, boolean manual) {
+        Instant now = Instant.now();
+        AraEvent signal = AraEvent.signal(clockSource(schedule.scheduleId()), now.toString(), TICK_TYPE, now);
+        ObjectNode data = JsonNodeFactory.instance.objectNode().put("manual", manual);
+        return new AraEvent(signal.id(), signal.source(), signal.type(), now, "", data, "", List.of());
+    }
+
+    /** {@code ara://schedule/<id>}; the multi-argument constructor escapes ids with spaces. */
+    static URI clockSource(String scheduleId) {
         try {
-            listener.onComplete(scheduleId, response);
-        } catch (Throwable t) {
-            log.error("[Scheduler] onComplete listener for '{}' threw — ignored", scheduleId, t);
+            return new URI("ara", "schedule", "/" + scheduleId, null);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("scheduleId cannot be part of a URI: " + scheduleId, e);
         }
+    }
+
+    /**
+     * {@link ScheduleExecutionListener} seen as a {@link TriggerListener}: the schedule id is the
+     * trigger id, and a failure to start is reported, as always, as a completion whose reason
+     * says why. Best-effort is the dispatcher's job: it already isolates a throwing listener.
+     */
+    private static TriggerListener adapt(ScheduleExecutionListener scheduleListener) {
+        if (scheduleListener == null) {
+            return TriggerListener.NONE;
+        }
+        return new TriggerListener() {
+            @Override
+            public void onFire(EventTrigger trigger, AraEvent event) {
+                scheduleListener.onFire(trigger.id(), trigger.target());
+            }
+
+            @Override
+            public void onComplete(EventTrigger trigger, AraEvent event, AgentResponse response) {
+                scheduleListener.onComplete(trigger.id(), response);
+            }
+        };
     }
 
     private Entry require(String scheduleId) {

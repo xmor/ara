@@ -48,6 +48,11 @@ import io.ara.runtime.llm.InstrumentedLlmClient;
 import io.ara.runtime.memory.SlidingWindowMemoryManager;
 import io.ara.core.retriever.Retriever;
 import io.ara.core.retriever.RetrieverRouter;
+import io.ara.runtime.event.AttachmentPolicy;
+import io.ara.runtime.event.EventBroker;
+import io.ara.runtime.event.EventStore;
+import io.ara.runtime.event.TriggerDispatcher;
+import io.ara.runtime.event.TriggerListener;
 import io.ara.runtime.scheduler.AgentScheduler;
 import io.ara.runtime.scheduler.ScheduleExecutionListener;
 import io.ara.runtime.telemetry.TelemetryToolRegistry;
@@ -121,6 +126,8 @@ public final class AraRuntime implements AutoCloseable {
     private final AgentRegistry    registry;
     private final AgentProvider    agentProvider;
     private final AgentScheduler   scheduler;
+    private final TriggerDispatcher dispatcher;
+    private final EventBroker      events;
     private final InstanceContextStore instanceContextStore;
     private final ApprovalGate     approvalGate;
     private final TemporaryScopeRegistry temporaryScopeRegistry;
@@ -154,8 +161,12 @@ public final class AraRuntime implements AutoCloseable {
             io.ara.core.auth.AbacPolicyEngine abacPolicyEngine,
             Map<String, LlmClient> llmClients,
             ToolRegistry toolRegistry,
-            Map<String, Retriever> retrievers) {
+            Map<String, Retriever> retrievers,
+            TriggerDispatcher dispatcher,
+            EventBroker events) {
         this.config        = config;
+        this.dispatcher    = dispatcher;
+        this.events        = events;
         this.factory       = factory;
         this.registry      = registry;
         this.agentProvider = agentProvider;
@@ -259,11 +270,19 @@ public final class AraRuntime implements AutoCloseable {
             defaultAgent = null;
             try {
                 try {
+                    events.stop();
+                } catch (RuntimeException e) {
+                    log.error("AraRuntime [{}] events.stop() failed — continuing shutdown",
+                            config.name(), e);
+                }
+                try {
                     scheduler.stop();
                 } catch (RuntimeException e) {
                     log.error("AraRuntime [{}] scheduler.stop() failed — continuing shutdown",
                             config.name(), e);
                 }
+                // Last of the three: the scheduler and the broker share it and no longer feed it.
+                dispatcher.close();
                 registry.all().forEach(agent -> {
                     try {
                         factory.destroyPermanently(agent);
@@ -814,6 +833,13 @@ public final class AraRuntime implements AutoCloseable {
     /** Returns the {@link AgentScheduler} for registering and managing agent schedules. */
     public AgentScheduler scheduler() { return scheduler; }
 
+    /**
+     * Returns the {@link EventBroker}: register event sources (a mailbox) and triggers (filter →
+     * agent) here. Schedules stay on {@link #scheduler()}; both start their runs through the
+     * same dispatcher.
+     */
+    public EventBroker events() { return events; }
+
     /** Returns the active {@link AraRuntimeConfig}. */
     public AraRuntimeConfig config() { return config; }
 
@@ -1060,6 +1086,9 @@ public final class AraRuntime implements AutoCloseable {
         List<AgentInterceptor>    interceptors     = List.of();
         final List<ExecutionStrategy> extraStrategies = new java.util.ArrayList<>();
         ScheduleExecutionListener scheduleExecutionListener;
+        EventStore                eventStore       = EventStore.inMemory();
+        TriggerListener           triggerListener  = TriggerListener.NONE;
+        AttachmentPolicy          attachmentPolicy = AttachmentPolicy.AS_IS;
         LlmClientFactory          llmClientFactory;
         LlmRouter                 reflectionRouter;
         final java.util.Map<String, McpServerBinding> mcpServers = new java.util.LinkedHashMap<>();
@@ -1508,6 +1537,34 @@ public final class AraRuntime implements AutoCloseable {
          */
         public Builder scheduleExecutionListener(ScheduleExecutionListener listener) {
             this.scheduleExecutionListener = Objects.requireNonNull(listener, "listener must not be null");
+            return this;
+        }
+
+        /**
+         * Sets where the event broker keeps events and their open deliveries. The default,
+         * {@link EventStore#inMemory()}, deduplicates within a bounded window and loses open
+         * deliveries on restart; an application with a database passes a persistent store.
+         */
+        public Builder eventStore(EventStore eventStore) {
+            this.eventStore = Objects.requireNonNull(eventStore, "eventStore must not be null");
+            return this;
+        }
+
+        /**
+         * Observes every run the event broker starts (history, alerts, retries). Schedules report
+         * to {@link #scheduleExecutionListener} instead, as before.
+         */
+        public Builder triggerListener(TriggerListener listener) {
+            this.triggerListener = Objects.requireNonNull(listener, "listener must not be null");
+            return this;
+        }
+
+        /**
+         * Adapts an event's attachments to the agent about to read them (drop, convert to text,
+         * enforce limits). The default passes them through to the {@link #mediaStore media store}.
+         */
+        public Builder attachmentPolicy(AttachmentPolicy policy) {
+            this.attachmentPolicy = Objects.requireNonNull(policy, "policy must not be null");
             return this;
         }
 
