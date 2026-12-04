@@ -206,16 +206,14 @@ public final class DelegatingToolRegistry implements ToolRegistry {
      * Determines whether this decorator's tools should be added to the enabled set — decided by
      * {@code delegate_task} alone, the tool the others only make sense beside.
      *
-     * <ul>
-     *   <li>{@code null}  → "all tools" mode → add them.</li>
-     *   <li>empty list    → agent explicitly declared no tools → do NOT add them.</li>
-     *   <li>non-empty     → add them only if {@code delegate_task} is explicitly listed.</li>
-     * </ul>
+     * They are added only when {@code delegate_task} is listed. A {@code null} list used to mean
+     * "all tools" and add them, but an agent's {@code enabledTools()} is never {@code null}, so
+     * that mode could not be reached from a configuration; it was dropped rather than kept as a
+     * second, hidden meaning of the list.
      */
     private static boolean shouldAddOwnTools(List<String> enabledToolIds) {
-        if (enabledToolIds == null) return true;                              // all-tools mode
-        if (enabledToolIds.isEmpty()) return false;                           // no-tools mode
-        return enabledToolIds.contains(AgentDelegationTool.TOOL_ID);          // explicit opt-in
+        Objects.requireNonNull(enabledToolIds, "enabledToolIds must not be null");
+        return enabledToolIds.contains(AgentDelegationTool.TOOL_ID);
     }
 
     /** Adds each own tool {@code tools} does not already declare, so an inner registry's version wins. */

@@ -129,7 +129,7 @@ public final class AgentInstance implements AraAgent, SessionHistoryAware, RunSt
             ExecutionPlanner executionPlanner,
             AgentInterceptorChain interceptorChain
     ) {
-        this(config, legacyWiring(llmClient, null, toolRegistry), memoryFactory,
+        this(withoutToolApproval(config), legacyWiring(llmClient, null, toolRegistry), memoryFactory,
                 executionPlanner, interceptorChain, AraTelemetry.noop(), SessionStore.noop());
     }
 
@@ -147,7 +147,7 @@ public final class AgentInstance implements AraAgent, SessionHistoryAware, RunSt
             ExecutionPlanner executionPlanner,
             AgentInterceptorChain interceptorChain
     ) {
-        this(config, legacyWiring(llmClient, llmRouter, toolRegistry), memoryFactory,
+        this(withoutToolApproval(config), legacyWiring(llmClient, llmRouter, toolRegistry), memoryFactory,
                 executionPlanner, interceptorChain, AraTelemetry.noop(), SessionStore.noop());
     }
 
@@ -166,7 +166,7 @@ public final class AgentInstance implements AraAgent, SessionHistoryAware, RunSt
             AgentInterceptorChain interceptorChain,
             AraTelemetry telemetry
     ) {
-        this(config, legacyWiring(llmClient, llmRouter, toolRegistry), memoryFactory,
+        this(withoutToolApproval(config), legacyWiring(llmClient, llmRouter, toolRegistry), memoryFactory,
                 executionPlanner, interceptorChain, telemetry, SessionStore.noop());
     }
 
@@ -245,6 +245,26 @@ public final class AgentInstance implements AraAgent, SessionHistoryAware, RunSt
      * same static {@code llmClient}/{@code toolRegistry} with no leases — the behavior of
      * every deprecated constructor above, preserved unchanged.
      */
+    /**
+     * Returns {@code config}, after checking that it does not ask for approval of tool calls: an
+     * agent built by hand with a registry of its own has no approval gate in front of that
+     * registry, so the approval it asks for could never be obtained, and its calls used to run
+     * without it. Such an agent has to be created through {@code AraRuntime}, which has the gate.
+     * {@code requiresApproval} is not checked here: it concerns being delegated to, which the
+     * message bus of the runtime the agent is registered with gates.
+     *
+     * @throws IllegalArgumentException naming the settings that ask for approval
+     */
+    private static AgentConfig withoutToolApproval(AgentConfig config) {
+        List<String> settings = io.ara.runtime.hitl.ApprovalSettings.forToolCalls(config);
+        if (!settings.isEmpty()) {
+            throw new IllegalArgumentException("Agent '" + config.agentId().value() + "' asks for human approval of "
+                    + "its tool calls (" + String.join(", ", settings) + "), but an agent built directly on a tool "
+                    + "registry has no approval gate; create it through AraRuntime with an approvalGate(...)");
+        }
+        return config;
+    }
+
     private static WiringFactory legacyWiring(LlmClient llmClient, LlmRouter llmRouter, ToolRegistry toolRegistry) {
         if (llmClient == null && llmRouter == null) {
             throw new IllegalArgumentException("Either llmClient or llmRouter must be provided");
@@ -640,7 +660,7 @@ public final class AgentInstance implements AraAgent, SessionHistoryAware, RunSt
             return handleEarlyTermination(task.taskId(), session, startedAt);
         }
 
-        Dispatched dispatched = dispatchCollaborators(task.taskId(), session, hasInterceptors);
+        Dispatched dispatched = dispatchCollaborators(task, session, config, hasInterceptors);
         MemoryManager memoryManager = session.memoryManager();
         Optional<RunCheckpoint> resumed = task.resumeCheckpoint();
         if (resumed.isPresent() && !strategy.resumable()) {
@@ -708,17 +728,21 @@ public final class AgentInstance implements AraAgent, SessionHistoryAware, RunSt
 
     /**
      * The LLM client and tool registry this execution runs against: the session's pinned
-     * pair — already OTel-instrumented by the wiring — or, when interceptors are registered,
-     * decorators wrapping them so interceptors get per-iteration Think/ToolCall visibility
-     * without any strategy needing to know about the interceptor chain. Same pattern as the
-     * OTel decorators in {@code AraRuntime}.
+     * pair — already OTel-instrumented by the wiring — with the registry restricted to the
+     * tools this agent may run in this execution ({@link EnabledToolsRegistry}), or, when
+     * interceptors are registered, decorators wrapping them so interceptors get per-iteration
+     * Think/ToolCall visibility without any strategy needing to know about the interceptor
+     * chain. Same pattern as the OTel decorators in {@code AraRuntime}. The interceptors wrap
+     * the restriction, not the other way round, so they see a refused call too.
      */
-    private Dispatched dispatchCollaborators(String taskId, AgentSession session, boolean hasInterceptors) {
+    private Dispatched dispatchCollaborators(AgentTask task, AgentSession session, AgentConfig config,
+                                             boolean hasInterceptors) {
         LlmClient llm = session.wiring().llm();
-        ToolRegistry tools = session.wiring().toolRegistry();
+        ToolRegistry tools = new EnabledToolsRegistry(session.wiring().toolRegistry(), config.enabledTools(), task);
         if (!hasInterceptors) {
             return new Dispatched(llm, tools);
         }
+        String taskId = task.taskId();
         // One supplier shared by both decorators instead of two identical lambdas: it is
         // invoked on every LLM call and every tool dispatch, so it belongs to the hot path.
         Supplier<AgentExecutionContext> contextSupplier = () -> context(taskId, session, 0, 0);

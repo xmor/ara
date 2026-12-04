@@ -27,6 +27,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -163,10 +164,12 @@ class AraRuntimeApprovalGateTest {
     }
 
     @Test
-    void agentOptedInButNoGateConfigured_runsUngatedInsteadOfFailing() {
-        // The plausible misconfiguration: humanApprovalRequired(true) with no gate wired.
-        // It must not throw and must not silently block — the run completes ungated.
-        assertTrue(runOnce(null, true).isEmpty());
+    void agentOptedInButNoGateConfigured_isRefusedAtCreation() {
+        // The plausible misconfiguration: humanApprovalRequired(true) with no gate wired. It used
+        // to run ungated, every action unapproved with nothing to say so; now the agent is not
+        // created, and the error says what to configure.
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> runOnce(null, true));
+        assertTrue(refused.getMessage().contains("approvalGate"), refused.getMessage());
     }
 
     @Test

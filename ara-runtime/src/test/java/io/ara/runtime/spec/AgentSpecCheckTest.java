@@ -153,4 +153,79 @@ class AgentSpecCheckTest {
         assertThrows(NullPointerException.class, () -> AgentSpecCheck.problems(null, runtime()));
         assertThrows(NullPointerException.class, () -> AgentSpecCheck.problems(spec("main"), null));
     }
+
+    // ── MCP servers ──────────────────────────────────────────────────────────
+
+    private static final class IdleMcpClient implements io.ara.core.mcp.McpClient {
+        @Override public java.util.concurrent.CompletableFuture<List<io.ara.core.mcp.McpTool>> listTools() {
+            return java.util.concurrent.CompletableFuture.completedFuture(List.of());
+        }
+        @Override public java.util.concurrent.CompletableFuture<io.ara.core.mcp.McpToolResult> callTool(
+                String name, java.util.Map<String, Object> args) {
+            return java.util.concurrent.CompletableFuture.completedFuture(io.ara.core.mcp.McpToolResult.success("ok"));
+        }
+        @Override public void close() { }
+    }
+
+    private static AraTool mcpTool(String id) {
+        return new AraTool() {
+            @Override public String toolId() { return id; }
+            @Override public String description() { return id; }
+            @Override public String argumentSchema() { return "{}"; }
+            @Override public ToolResult execute(String argumentJson) { return ToolResult.failure(id, "unused"); }
+        };
+    }
+
+    private static AraRuntime runtimeWithGithub() {
+        return AraRuntime.builder()
+                .llmClient("main", ScriptedLlmClient.script().thenFinalAnswer("ok").build())
+                .toolRegistry(ONE_TOOL)
+                .mcpServer("github", IdleMcpClient::new,
+                        client -> List.of(mcpTool("create_issue"), mcpTool("list_repos")))
+                .build();
+    }
+
+    private static AgentSpec specWithServers(List<String> servers, String... tools) {
+        return AgentSpec.root(AgentConfig.defaults().agentType("a").primaryLlm(LlmProfile.of("main"))
+                .mcpServerIds(servers).enabledTools(List.of(tools)).build());
+    }
+
+    @Test
+    void anEnabledMcpTool_isKnown() {
+        // It used to be reported as "not registered": the check looked only at the runtime's own
+        // registry, which never holds MCP tools.
+        assertEquals(List.of(), AgentSpecCheck.problems(
+                specWithServers(List.of("github"), "create_issue"), runtimeWithGithub()));
+    }
+
+    @Test
+    void aServerWithNoToolEnabled_isReported_withItsTools() {
+        List<String> problems = AgentSpecCheck.problems(specWithServers(List.of("github")), runtimeWithGithub());
+
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("'github'") && problems.get(0).contains("create_issue")
+                && problems.get(0).contains("list_repos"), problems.get(0));
+    }
+
+    @Test
+    void anUnregisteredServer_isReported() {
+        List<String> problems = AgentSpecCheck.problems(specWithServers(List.of("gitlab")), runtimeWithGithub());
+
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("'gitlab'") && problems.get(0).contains("github"), problems.get(0));
+    }
+
+    @Test
+    void aServerThatCannotBeReached_isReported_notThrown() {
+        AraRuntime runtime = AraRuntime.builder()
+                .llmClient("main", ScriptedLlmClient.script().thenFinalAnswer("ok").build())
+                .mcpServer("down", () -> { throw new IllegalStateException("connection refused"); },
+                        client -> List.of())
+                .build();
+
+        List<String> problems = AgentSpecCheck.problems(specWithServers(List.of("down"), "anything"), runtime);
+
+        assertTrue(problems.stream().anyMatch(p -> p.contains("'down'") && p.contains("connection refused")),
+                problems.toString());
+    }
 }

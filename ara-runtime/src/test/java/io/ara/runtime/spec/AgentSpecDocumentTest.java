@@ -67,6 +67,7 @@ class AgentSpecDocumentTest {
                 .grantedScopes(List.of("tools:read")).visibleToScopes(List.of("team"))
                 .requiredScopes(List.of("tenant")).requiresApproval(true)
                 .asyncDelegation(new AsyncDelegation(2, 500)).asyncSupport(AsyncSupport.REQUIRED)
+                .approvalRequiredTools(List.of("calc"))
                 .workingMemoryTokenBudget(1000).workingMemoryEviction("drop_oldest")
                 .maxConversationTurns(5).maxReflections(4).reflectionPrompt("Reflect.")
                 .contextSummarizerAgentId("summariser").replayToolCalls(true)
@@ -529,5 +530,22 @@ class AgentSpecDocumentTest {
     @Test
     void anExceptionPath_ofTheRoot_readsAsDocument() {
         assertTrue(new AgentSpecDocumentException("", "bad").getMessage().startsWith("document: "));
+    }
+
+    @Test
+    void approvalRequiredTools_roundTrip_andAreWrittenOnlyWhenSet() {
+        AgentConfig withApproval = AgentConfig.defaults().agentType("ops")
+                .enabledTools(List.of("delete_repo", "list_repos"))
+                .approvalRequiredTools(List.of("delete_repo")).build();
+        AgentConfig without = AgentConfig.defaults().agentType("ops")
+                .enabledTools(List.of("list_repos")).build();
+
+        JsonNode encoded = AgentSpecDocument.encode(AgentSpec.root(withApproval));
+        AgentSpec back = AgentSpecDocument.decode(encoded);
+
+        assertEquals(List.of("delete_repo"), back.config().approvalRequiredTools());
+        assertTrue(encoded.toString().contains("approvalRequiredTools"));
+        // Absent rather than empty, so an agent that never used the field encodes as before.
+        assertFalse(AgentSpecDocument.encode(AgentSpec.root(without)).toString().contains("approvalRequiredTools"));
     }
 }

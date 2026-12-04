@@ -870,6 +870,19 @@ public final class AraRuntime implements AutoCloseable {
     /** Exposed for tests (same package) and diagnostics; see {@link AgentFactory#close()}. */
     AgentFactory factory() { return factory; }
 
+    /** The ids of the MCP servers registered with {@link Builder#mcpServer}, in registration order. */
+    public List<String> mcpServerIds() { return factory.mcpServerIds(); }
+
+    /**
+     * The ids of the tools MCP server {@code serverId} exposes, read through the shared
+     * connection the sessions use (opened if needed, released once the tools are read). Meant
+     * for checking a configuration before running it — see {@code AgentSpecCheck}.
+     *
+     * @return the tool ids, or empty when {@code serverId} is not a registered server
+     * @throws RuntimeException whatever opening the connection or listing the tools throws
+     */
+    public java.util.Optional<List<String>> mcpToolIds(String serverId) { return factory.mcpToolIds(serverId); }
+
     /**
      * Returns the {@link ApprovalGate} configured on this runtime, or {@code null} if
      * no gate was supplied via {@link Builder#approvalGate(ApprovalGate)}.

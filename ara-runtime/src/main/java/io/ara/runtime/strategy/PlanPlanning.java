@@ -132,10 +132,9 @@ final class PlanPlanning {
         if (PlanRun.cancelled()) {
             return new Planning.Failed(tally.fail("Cancelled"));
         }
-        if (tally.iterations >= run.maxIterations()) {
+        if (!tally.tryStartIteration(run.maxIterations())) {
             return new Planning.Failed(tally.fail("Max iterations reached before planning"));
         }
-        tally.iterations++;
 
         LlmCompletion completion;
         try {
@@ -150,19 +149,16 @@ final class PlanPlanning {
                     tally.fail("Planning failed: " + ReactExecutionSupport.describeLlmFailure(e)));
         }
         run.checkTimeout();
-        tally.addUsage(completion);
-        ExecutionResult budgetExceeded = ReactExecutionSupport.chargeRunBudget(
-                run.config(), run.task(), completion.promptTokens(), completion.outputTokens(),
-                tally.iterations, tally.promptTokens, tally.outputTokens, tally.steps);
+        ExecutionResult budgetExceeded = tally.charge(run, completion);
         if (budgetExceeded != null) {
             return new Planning.Failed(budgetExceeded);
         }
 
         if (ReactExecutionSupport.shouldRecordReasoning(run.config(), completion)) {
-            tally.record(ExecutionStep.reasoning(completion.reasoning(), tally.iterations));
+            tally.record(ExecutionStep.reasoning(completion.reasoning(), tally.iterations()));
         }
         tally.record(ExecutionStep.thought(
-                completion.text() != null ? completion.text() : "", tally.iterations));
+                completion.text() != null ? completion.text() : "", tally.iterations()));
 
         List<PlanReader.PlanStep> parsed = PlanReader.readSteps(completion.text());
         if (parsed.size() > maxPlanSteps) {
@@ -207,7 +203,7 @@ final class PlanPlanning {
             List<String> originalPlan, Map<Integer, String> stepResults,
             ReplanRequest request, PlanRun run, PlanTally tally) {
 
-        tally.iterations++;
+        tally.startIteration();
 
         StringBuilder sb = new StringBuilder();
         sb.append("Original task: ").append(run.task().input()).append("\n\n");
@@ -249,22 +245,14 @@ final class PlanPlanning {
             LlmCompletion completion = ReactExecutionSupport.completeWithRetry(
                     run.llm(), messages, planningContext(run), run.deadline(), run.config(), run.task().taskId());
             run.checkTimeout();
-            tally.addUsage(completion);
-            ExecutionResult replanBudgetExceeded = ReactExecutionSupport.checkBudget(
-                    run.config(), run.task().taskId(),
-                    tally.promptTokens, tally.outputTokens, tally.iterations, tally.steps);
-            if (replanBudgetExceeded == null) {
-                replanBudgetExceeded = ReactExecutionSupport.chargeRunBudget(
-                        run.config(), run.task(), completion.promptTokens(), completion.outputTokens(),
-                        tally.iterations, tally.promptTokens, tally.outputTokens, tally.steps);
-            }
+            ExecutionResult replanBudgetExceeded = tally.charge(run, completion);
             if (replanBudgetExceeded != null) {
                 tally.budgetFailure = replanBudgetExceeded;   // caller returns it
                 return List.of();
             }
             // Recorded like the first plan, so the trace and the run's events show what the remaining
             // work was changed to; without it a replan left no mark at all.
-            tally.record(ExecutionStep.thought(completion.text() != null ? completion.text() : "", tally.iterations));
+            tally.record(ExecutionStep.thought(completion.text() != null ? completion.text() : "", tally.iterations()));
             List<String> revised = PlanReader.read(completion.text());
             log.debug("Replan produced {} step(s)", revised.size());
             return revised;

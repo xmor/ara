@@ -57,7 +57,8 @@ class DelegatingToolRegistryBackgroundToolsTest {
     void anAgentThatMayDelegateInTheBackground_getsAllThreeTools() {
         DelegatingToolRegistry registry = registry(AsyncDelegation.defaults());
 
-        assertEquals(List.of("delegate_task", "await_tasks", "cancel_task"), ids(registry.resolveEnabled(null)));
+        assertEquals(List.of("delegate_task", "await_tasks", "cancel_task"),
+                ids(registry.resolveEnabled(List.of("delegate_task"))));
         assertEquals(List.of("delegate_task", "await_tasks", "cancel_task"), ids(registry.all()));
         assertTrue(registry.findById("await_tasks").isPresent());
         assertTrue(registry.findById("cancel_task").isPresent());
@@ -67,7 +68,7 @@ class DelegatingToolRegistryBackgroundToolsTest {
     void anAgentThatMayNot_getsOnlyDelegateTask() {
         DelegatingToolRegistry registry = registry(null);
 
-        assertEquals(List.of("delegate_task"), ids(registry.resolveEnabled(null)));
+        assertEquals(List.of("delegate_task"), ids(registry.resolveEnabled(List.of("delegate_task"))));
         assertTrue(registry.findById("await_tasks").isEmpty());
         assertTrue(registry.findById("cancel_task").isEmpty());
     }

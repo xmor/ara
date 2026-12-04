@@ -1,5 +1,7 @@
 package io.ara.runtime.hitl;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.ara.core.agent.AgentConfig;
 import io.ara.core.agent.AgentTask;
 import io.ara.core.agent.RunState;
@@ -9,6 +11,7 @@ import io.ara.core.hitl.ApprovalGate;
 import io.ara.core.hitl.ApprovalRequest;
 import io.ara.core.hitl.ApprovalTimeoutException;
 import io.ara.core.tool.AraTool;
+import io.ara.core.tool.ToolCallNormalizer;
 import io.ara.core.tool.ToolRegistry;
 import io.ara.core.tool.ToolResult;
 import io.ara.core.tool.ToolSpec;
@@ -24,12 +27,21 @@ import java.util.Optional;
  * {@link ToolRegistry} decorator that routes every tool dispatch through an
  * {@link ApprovalGate} before calling the delegate.
  *
- * <p>Inserted into the registry chain whenever an {@link ApprovalGate} is configured on
- * the runtime. A call is gated when <em>either</em> the agent's
- * {@link AgentConfig#humanApprovalRequired()} is {@code true} <em>or</em> the tool's
- * {@link ToolSpec#approvalRequired()} is (ADR-0067 D6) — the agent flag can only add a
- * gate, never remove one the tool's own classification already requires. When neither
- * asks for a gate the call is dispatched straight to the delegate. When gated, it:
+ * <p>Always part of the runtime's registry chain, gate or no gate. A call is gated when the
+ * agent's {@link AgentConfig#humanApprovalRequired()} is {@code true}, <em>or</em> the agent
+ * lists the tool in {@link AgentConfig#approvalRequiredTools()}, <em>or</em> the tool's own
+ * {@link ToolSpec#approvalRequired()} is (ADR-0067 D6) — the agent's settings can only add a
+ * gate, never remove one the tool's own classification already requires. When none asks for a
+ * gate the call is dispatched straight to the delegate.
+ *
+ * <p><b>No gate configured.</b> A call that needs a gate is then refused, with a result that
+ * says why, and never run: an action that requires a human never runs without one. This layer
+ * used to be left out of the chain when the runtime had no gate, so every one of those calls ran
+ * unapproved and nothing said so. The runtime refuses at creation an agent whose own settings ask
+ * for approval without a gate; what still reaches this refusal is a tool that declares itself
+ * irreversible, which only becomes known when it is called.
+ *
+ * <p>When gated, it:
  * <ol>
  *   <li>Creates an {@link ApprovalRequest} describing the tool call.</li>
  *   <li>Calls {@link ApprovalGate#requestApproval(ApprovalRequest)} and blocks on the
@@ -64,6 +76,7 @@ import java.util.Optional;
 public final class ApprovalToolRegistry implements ToolRegistry {
 
     private static final Logger log = LoggerFactory.getLogger(ApprovalToolRegistry.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     /** Time an operator has to decide before an approval request expires, when not overridden. */
     public static final Duration DEFAULT_APPROVAL_TIMEOUT = Duration.ofMinutes(30);
@@ -75,9 +88,10 @@ public final class ApprovalToolRegistry implements ToolRegistry {
     public static final String DEFAULT_CONFIDENCE_KEY = "confidence";
 
     private final ToolRegistry delegate;
-    private final ApprovalGate gate;
+    private final ApprovalGate gate;   // nullable — no gate configured: gated calls are refused
     private final String agentId;
     private final boolean agentForcesApproval;
+    private final List<String> approvalRequiredTools;
     private final Duration approvalTimeout;
     private final AutonomyPolicy autonomyPolicy;   // nullable — ADR-0073 D2 third disjunct, off when unset
     private final String taskClassStateKey;
@@ -108,10 +122,11 @@ public final class ApprovalToolRegistry implements ToolRegistry {
                                 Duration approvalTimeout, AutonomyPolicy autonomyPolicy,
                                 String taskClassStateKey, String confidenceStateKey) {
         this.delegate            = Objects.requireNonNull(delegate, "delegate must not be null");
-        this.gate                = Objects.requireNonNull(gate, "gate must not be null");
+        this.gate                = gate;
         Objects.requireNonNull(config, "config must not be null");
         this.agentId             = config.agentId().value();
         this.agentForcesApproval = config.humanApprovalRequired();
+        this.approvalRequiredTools = config.approvalRequiredTools();
         this.approvalTimeout     = Objects.requireNonNull(approvalTimeout, "approvalTimeout must not be null");
         this.autonomyPolicy      = autonomyPolicy;   // nullable by design
         this.taskClassStateKey   = Objects.requireNonNull(taskClassStateKey, "taskClassStateKey must not be null");
@@ -178,7 +193,9 @@ public final class ApprovalToolRegistry implements ToolRegistry {
         if (verdicts != null && verdicts.holds(task, toolId, argumentJson)) {
             return Optional.empty();
         }
-        return needsGate(toolId, task)
+        // No gate, no request: nobody could answer it, so the run must not suspend on it; the call
+        // is refused at dispatch instead.
+        return gate != null && needsGate(toolId, task)
                 ? Optional.of(ApprovalRequest.of(agentId, toolId, argumentJson, approvalTimeout))
                 : Optional.empty();
     }
@@ -193,8 +210,15 @@ public final class ApprovalToolRegistry implements ToolRegistry {
      */
     private boolean needsGate(String toolId, AgentTask task) {
         return agentForcesApproval
+                || listedByAgent(toolId)
                 || delegate.specFor(toolId).map(ToolSpec::approvalRequired).orElse(false)
                 || autonomyEscalates(toolId, task);
+    }
+
+    /** The agent lists the tool in {@code approvalRequiredTools}, by its name or without a namespace prefix. */
+    private boolean listedByAgent(String toolId) {
+        return toolId != null && (approvalRequiredTools.contains(toolId)
+                || approvalRequiredTools.contains(ToolCallNormalizer.stripNamespace(toolId)));
     }
 
     private ToolResult executeWithApproval(String toolId, String argumentJson, AgentTask task,
@@ -207,6 +231,12 @@ public final class ApprovalToolRegistry implements ToolRegistry {
         }
         if (!needsGate(toolId, task)) {
             return executor.execute(toolId, argumentJson);
+        }
+        if (gate == null) {
+            log.warn("Refused tool [{}] on agent [{}]: it requires human approval and no approval gate "
+                    + "is configured", toolId, agentId);
+            return ToolResult.failure(toolId, "Action '" + toolId + "' requires human approval, but no "
+                    + "approval gate is configured, so it was not run.");
         }
 
         ApprovalRequest request = ApprovalRequest.of(agentId, toolId, argumentJson, approvalTimeout);
@@ -257,11 +287,35 @@ public final class ApprovalToolRegistry implements ToolRegistry {
                         "Human rejected action '" + toolId + "': " + r.reason());
             }
             case ApprovalDecision.Modified m -> {
-                String newArgs = m.newPayload() instanceof String s ? s : argumentJson;
+                Optional<String> newArgs = argumentsOf(m.newPayload());
+                if (newArgs.isEmpty()) {
+                    log.warn("Modified: tool [{}] on agent [{}] not run, the corrected arguments could not "
+                            + "be written as JSON, requestId={}", toolId, agentId, requestId);
+                    yield ToolResult.failure(toolId, "The arguments corrected by the reviewer for action '"
+                            + toolId + "' could not be read, so it was not run.");
+                }
                 log.debug("Modified: tool [{}] on agent [{}], requestId={}", toolId, agentId, requestId);
-                yield executor.execute(toolId, newArgs);
+                yield executor.execute(toolId, newArgs.get());
             }
         };
+    }
+
+    /**
+     * The reviewer's corrected arguments as the JSON a tool takes: a {@code String} as given, any
+     * other value (a map, a JSON tree, a record) written as JSON. Empty when it cannot be written.
+     * A payload that is not a string used to be ignored, and the tool ran with the <em>original</em>
+     * arguments — the very ones the reviewer had corrected.
+     */
+    private static Optional<String> argumentsOf(Object payload) {
+        if (payload instanceof String json) {
+            return Optional.of(json);
+        }
+        try {
+            return Optional.of(JSON.writeValueAsString(payload));
+        } catch (JsonProcessingException e) {
+            log.debug("Corrected arguments not serialisable: {}", e.getMessage());
+            return Optional.empty();
+        }
     }
 
     /**

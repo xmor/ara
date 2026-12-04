@@ -10,6 +10,22 @@ import java.util.Objects;
  * <p>I/O contracts ({@code InputProcessor}/{@code OutputProcessor} chains) are
  * orthogonal to this configuration — pass an explicit {@link AgentContract} to
  * {@code AgentFactory.create(config, contract)} instead of describing them here.
+ *
+ * <p>{@code enabledTools} is the complete list of tools the agent may use, by id, and never
+ * {@code null}: a {@code null} given to the constructor becomes an empty list, and an empty list
+ * enables no tool. There is no "every tool" value — each agent is given its tools one by one, MCP
+ * tools included, so that adding a tool to a shared registry never hands it to an agent nobody
+ * chose to give it to.
+ *
+ * <p>{@code approvalRequiredTools} names the tools, among {@code enabledTools}, that must be
+ * approved by a human before each call — an MCP tool that deletes a repository, a tool that sends
+ * mail. It is how an agent's author marks a tool as needing approval when the tool itself declares
+ * no risk, which is the case of every MCP tool. A name that is not in {@code enabledTools} is
+ * rejected: it would mark nothing, and is almost certainly a typo. {@code null} when no tool is
+ * listed — an empty list is stored as {@code null} too — so that a configuration that lists none
+ * keeps the behavioural hash it had before the field existed ({@code SpecLineage} hashes an empty
+ * list but skips a {@code null}). Read it through {@code AgentConfig.approvalRequiredTools()},
+ * which is never {@code null}.
  */
 public record ExecutionConfig(
         String                    plannerStrategy,
@@ -30,7 +46,8 @@ public record ExecutionConfig(
         List<String>              requiredScopes,
         boolean                   requiresApproval,
         AsyncDelegation           asyncDelegation,
-        AsyncSupport              asyncSupport
+        AsyncSupport              asyncSupport,
+        List<String>              approvalRequiredTools
 ) {
     /** Idle time after which an unused session is reclaimed, when none is configured. */
     public static final Duration DEFAULT_SESSION_TTL = Duration.ofMinutes(30);
@@ -42,6 +59,15 @@ public record ExecutionConfig(
         grantedScopes    = List.copyOf(Objects.requireNonNullElse(grantedScopes,    List.of()));
         visibleToScopes  = List.copyOf(Objects.requireNonNullElse(visibleToScopes,  List.of()));
         requiredScopes   = List.copyOf(Objects.requireNonNullElse(requiredScopes,   List.of()));
+        approvalRequiredTools = approvalRequiredTools == null || approvalRequiredTools.isEmpty()
+                ? null : List.copyOf(approvalRequiredTools);
+        for (String tool : Objects.requireNonNullElse(approvalRequiredTools, List.<String>of())) {
+            if (!enabledTools.contains(tool)) {
+                throw new IllegalArgumentException("approvalRequiredTools names '" + tool
+                        + "', which is not in enabledTools " + enabledTools
+                        + ": a tool must be enabled before it can require approval");
+            }
+        }
         sessionBusyPolicy = Objects.requireNonNullElse(sessionBusyPolicy, SessionBusyPolicy.REJECT);
         delegateStateAccess = Objects.requireNonNullElse(delegateStateAccess, DelegateStateAccess.OVERLAY);
         sessionTtl       = Objects.requireNonNullElse(sessionTtl, DEFAULT_SESSION_TTL);
@@ -156,6 +182,25 @@ public record ExecutionConfig(
                 executionTimeout, maxTokensPerStep, humanApprovalRequired, knowledgeBaseId,
                 sessionBusyPolicy, retrieverId, delegateStateAccess, sessionTtl,
                 grantedScopes, visibleToScopes, requiredScopes, requiresApproval, null, null);
+    }
+
+    /**
+     * The 19-component shape from before {@code approvalRequiredTools} was added, kept for callers
+     * that build an {@code ExecutionConfig} directly: no tool requires approval of its own.
+     */
+    public ExecutionConfig(
+            String plannerStrategy, StrategyConfig strategyConfig, List<String> enabledTools,
+            List<String> mcpServerIds, int maxIterations, Duration executionTimeout,
+            int maxTokensPerStep, boolean humanApprovalRequired, String knowledgeBaseId,
+            SessionBusyPolicy sessionBusyPolicy, String retrieverId,
+            DelegateStateAccess delegateStateAccess, Duration sessionTtl,
+            List<String> grantedScopes, List<String> visibleToScopes, List<String> requiredScopes,
+            boolean requiresApproval, AsyncDelegation asyncDelegation, AsyncSupport asyncSupport) {
+        this(plannerStrategy, strategyConfig, enabledTools, mcpServerIds, maxIterations,
+                executionTimeout, maxTokensPerStep, humanApprovalRequired, knowledgeBaseId,
+                sessionBusyPolicy, retrieverId, delegateStateAccess, sessionTtl,
+                grantedScopes, visibleToScopes, requiredScopes, requiresApproval,
+                asyncDelegation, asyncSupport, null);
     }
 
     public static ExecutionConfig defaults() {

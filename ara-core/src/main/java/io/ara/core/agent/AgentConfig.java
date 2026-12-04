@@ -103,6 +103,10 @@ public record AgentConfig(
     public AsyncDelegation           asyncDelegation()       { return execution.asyncDelegation(); }
     /** What this agent accepts as a delegate; {@code null} means {@link AsyncSupport#OPTIONAL}. */
     public AsyncSupport              asyncSupport()          { return execution.asyncSupport(); }
+    /** The enabled tools that need a human's approval before each call; see {@link ExecutionConfig}. */
+    public List<String>              approvalRequiredTools() {
+        return Objects.requireNonNullElse(execution.approvalRequiredTools(), List.of());
+    }
 
     // -------------------------------------------------------------------------
     // Backward-compat delegation methods — memory
@@ -183,6 +187,7 @@ public record AgentConfig(
                 .requiresApproval(execution.requiresApproval())
                 .asyncDelegation(execution.asyncDelegation())
                 .asyncSupport(execution.asyncSupport())
+                .approvalRequiredTools(approvalRequiredTools())
                 .workingMemoryTokenBudget(memory.workingMemoryTokenBudget())
                 .workingMemoryEviction(memory.workingMemoryEviction())
                 .maxConversationTurns(memory.maxConversationTurns())
@@ -236,6 +241,7 @@ public record AgentConfig(
         private boolean                   requiresApproval      = false;
         private AsyncDelegation           asyncDelegation       = null;
         private AsyncSupport              asyncSupport          = null;
+        private List<String>              approvalRequiredTools = List.of();
 
         // memory
         private int    workingMemoryTokenBudget = 0;
@@ -341,6 +347,12 @@ public record AgentConfig(
         public Builder requiresApproval(boolean v)                     { requiresApproval = v;      return this; }
         public Builder asyncDelegation(AsyncDelegation v)              { asyncDelegation = v;       return this; }
         public Builder asyncSupport(AsyncSupport v)                    { asyncSupport = v;          return this; }
+        /**
+         * The enabled tools that must be approved by a human before each call. Each must also be
+         * in {@link #enabledTools(List)}, and the runtime must have an approval gate, or building
+         * the agent fails. Default: none.
+         */
+        public Builder approvalRequiredTools(List<String> v)           { approvalRequiredTools = v; return this; }
 
         // --- memory ---
         public Builder workingMemoryTokenBudget(int v)    { workingMemoryTokenBudget = v; return this; }
@@ -367,7 +379,7 @@ public record AgentConfig(
                     humanApprovalRequired, knowledgeBaseId, sessionBusyPolicy, retrieverId,
                     delegateStateAccess, sessionTtl,
                     grantedScopes, visibleToScopes, requiredScopes, requiresApproval,
-                    asyncDelegation, asyncSupport);
+                    asyncDelegation, asyncSupport, approvalRequiredTools);
 
             MemoryConfig mem = new MemoryConfig(
                     workingMemoryTokenBudget, workingMemoryEviction,

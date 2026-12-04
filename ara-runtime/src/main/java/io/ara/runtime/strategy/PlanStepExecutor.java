@@ -17,7 +17,6 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Phase 2 of {@link PlanExecuteStrategy}: running one step of the plan in a context of its own,
@@ -119,7 +118,6 @@ final class PlanStepExecutor {
         while (!stepDone) {
             if (PlanRun.cancelled()) break;   // outer loop returns "Cancelled" on the next boundary check
             run.checkTimeout();
-            if (tally.iterations >= run.maxIterations()) break;
             // The per-step round limit is checked here, before the round starts, and not only in
             // the "no tool call" branch below: a step whose every round calls a tool never reaches
             // that branch, so it used to run until the whole task's maxIterations was spent,
@@ -131,8 +129,7 @@ final class PlanStepExecutor {
                         + " rounds per step (maxStepRoundsPerStep) without finishing";
                 break;
             }
-
-            tally.iterations++;
+            if (!tally.tryStartIteration(run.maxIterations())) break;
             stepRounds++;
 
             List<LlmMessage> messages = new ArrayList<>(stepPrefix);
@@ -153,15 +150,7 @@ final class PlanStepExecutor {
                 return StepOutcome.of(lastResult, endedBecause);
             }
             run.checkTimeout();
-            tally.addUsage(completion);
-            ExecutionResult budgetExceeded = ReactExecutionSupport.checkBudget(
-                    run.config(), run.task().taskId(),
-                    tally.promptTokens, tally.outputTokens, tally.iterations, tally.steps);
-            if (budgetExceeded == null) {
-                budgetExceeded = ReactExecutionSupport.chargeRunBudget(
-                        run.config(), run.task(), completion.promptTokens(), completion.outputTokens(),
-                        tally.iterations, tally.promptTokens, tally.outputTokens, tally.steps);
-            }
+            ExecutionResult budgetExceeded = tally.charge(run, completion);
             if (budgetExceeded != null) {
                 tally.budgetFailure = budgetExceeded;   // caller returns it
                 return StepOutcome.of(lastResult, endedBecause);
@@ -186,13 +175,13 @@ final class PlanStepExecutor {
                 continue;   // refused: the correction is in the history and the step stays open
             }
 
-            // extract() already falls back to inline text parsing when the completion
-            // carries no native tool call — no second extractInline() pass needed.
-            Optional<ToolCallParser.ToolCallRequest> toolCall = ToolCallParser.extract(completion);
-
-            if (toolCall.isPresent()) {
+            // extractAll() already falls back to inline text parsing when the completion
+            // carries no native tool call — no second extractInline() pass needed. Every call of
+            // the turn runs, in the order given: running only the first used to drop the others
+            // silently, and the model, which believed it had made them, never saw their results.
+            if (!calls.isEmpty()) {
                 try {
-                    dispatchTool(toolCall.get(), text, completion.reasoning(), stepLocalHistory, run, tally);
+                    dispatchAll(calls, text, completion.reasoning(), stepLocalHistory, run, tally);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     log.debug("Cancelled during tool dispatch on step {}/{}", stepIdx + 1, plan.size());
@@ -203,11 +192,11 @@ final class PlanStepExecutor {
 
             // No tool call — capture the text as a result candidate
             if (ReactExecutionSupport.shouldRecordReasoning(run.config(), completion)) {
-                tally.record(ExecutionStep.reasoning(completion.reasoning(), tally.iterations));
+                tally.record(ExecutionStep.reasoning(completion.reasoning(), tally.iterations()));
             }
             if (!text.isBlank()) {
                 lastResult = text;
-                tally.record(ExecutionStep.thought(text, tally.iterations));
+                tally.record(ExecutionStep.thought(text, tally.iterations()));
             }
 
             if (text.contains("STEP_DONE")
@@ -234,28 +223,25 @@ final class PlanStepExecutor {
             List<ToolCallParser.ToolCallRequest> calls, String text, String reasoning, String lastResult,
             List<LlmMessage> stepLocalHistory, PlanRun run, PlanTally tally) throws InterruptedException {
 
-        ToolCallParser.ToolCallRequest closing = null;
-        String turnReasoning = reasoning;   // one per turn: it goes with the first call written back
-        for (ToolCallParser.ToolCallRequest call : calls) {
-            if (!CloseStep.isCall(call)) {
-                dispatchTool(call, text, turnReasoning, stepLocalHistory, run, tally);
-                turnReasoning = null;
-            } else if (closing == null) {
-                closing = call;
-            }
-        }
+        List<ToolCallParser.ToolCallRequest> others =
+                calls.stream().filter(call -> !CloseStep.isCall(call)).toList();
+        ToolCallParser.ToolCallRequest closing =
+                calls.stream().filter(CloseStep::isCall).findFirst().orElseThrow();
+        dispatchAll(others, text, reasoning, stepLocalHistory, run, tally);
+        // The turn's reasoning was written back with the first call already, if there was one.
+        String turnReasoning = others.isEmpty() ? reasoning : null;
         if (!text.isBlank()) {
-            tally.record(ExecutionStep.thought(text, tally.iterations));
+            tally.record(ExecutionStep.thought(text, tally.iterations()));
         }
         run.task().notifyToolCall(closing.toolId(), closing.argumentJson());
-        tally.record(ExecutionStep.toolCall(closing.toolId(), closing.argumentJson(), tally.iterations));
+        tally.record(ExecutionStep.toolCall(closing.toolId(), closing.argumentJson(), tally.iterations()));
 
         CloseStep.Parsed parsed = CloseStep.parse(closing.argumentJson());
         String observation = switch (parsed) {
             case CloseStep.Parsed.Refused refused -> refused.correction();
             case CloseStep.Parsed.Accepted accepted -> "Step closed (" + accepted.closing().status() + ").";
         };
-        tally.record(ExecutionStep.observation(observation, tally.iterations));
+        tally.record(ExecutionStep.observation(observation, tally.iterations()));
         appendExchange(stepLocalHistory, closing, text, turnReasoning, Observation.ofText(observation));
 
         return switch (parsed) {
@@ -305,7 +291,7 @@ final class PlanStepExecutor {
             List<LlmMessage> stepLocalHistory, PlanRun run, PlanTally tally) throws InterruptedException {
 
         run.task().notifyToolCall(tcr.toolId(), tcr.argumentJson());
-        tally.record(ExecutionStep.toolCall(tcr.toolId(), tcr.argumentJson(), tally.iterations));
+        tally.record(ExecutionStep.toolCall(tcr.toolId(), tcr.argumentJson(), tally.iterations()));
 
         String callId = tcr.toolCallId();
         AgentTask dispatchTask = (callId != null && !callId.isBlank())
@@ -313,12 +299,27 @@ final class PlanStepExecutor {
                 : run.task();
         ToolResult result = ReactExecutionSupport.runBounded(
                 run.tools(),
-                () -> run.tools().execute(tcr.toolId(), tcr.argumentJson(), dispatchTask),
+                () -> ReactExecutionSupport.executeTool(run.tools(), tcr.toolId(), tcr.argumentJson(), dispatchTask),
                 run.deadline(), run.config().executionTimeout());
 
         Observation observation = Observation.of(tcr.toolId(), result);
-        tally.record(ExecutionStep.observation(result, tally.iterations));
+        tally.record(ExecutionStep.observation(result, tally.iterations()));
         appendExchange(stepLocalHistory, tcr, completionText, reasoning, observation);
+    }
+
+    /**
+     * Runs {@code calls} one after the other, in the order the model gave them. The turn's
+     * reasoning goes with the first call written back only: it was produced once, for the whole
+     * turn.
+     */
+    private static void dispatchAll(
+            List<ToolCallParser.ToolCallRequest> calls, String completionText, String reasoning,
+            List<LlmMessage> stepLocalHistory, PlanRun run, PlanTally tally) throws InterruptedException {
+        String turnReasoning = reasoning;
+        for (ToolCallParser.ToolCallRequest call : calls) {
+            dispatchTool(call, completionText, turnReasoning, stepLocalHistory, run, tally);
+            turnReasoning = null;
+        }
     }
 
     /**

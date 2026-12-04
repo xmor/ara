@@ -64,6 +64,11 @@
         "visibleToScopes": { "$ref": "#/$defs/stringList" },
         "requiredScopes": { "$ref": "#/$defs/stringList" },
         "requiresApproval": { "type": "boolean" },
+        "approvalRequiredTools": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "The tools, among the enabled ones, that a human must approve before each call. Each must also be in tools, and the runtime must have an approval gate. Absent means none."
+        },
         "asyncSupport": {
           "enum": ["FORBIDDEN", "OPTIONAL", "REQUIRED"],
           "description": "Whether this agent accepts being delegated to in the background. Absent means OPTIONAL."

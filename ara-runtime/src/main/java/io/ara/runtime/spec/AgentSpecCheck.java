@@ -6,8 +6,11 @@ import io.ara.core.spec.AgentSpec;
 import io.ara.runtime.AraRuntime;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * Lists the names in a spec that the target runtime does not know — the mistakes that
@@ -29,10 +32,18 @@ import java.util.Objects;
  * would change behaviour for every existing caller that builds configs in Java and relies on
  * the lenient lookup. That is a different decision; this check is opt-in.
  *
+ * <p><b>MCP servers.</b> Each server the spec attaches is checked against the servers
+ * registered on the runtime, and its tools count as known tools. The agent is given MCP tools
+ * one by one, like any other, so a server attached with none of its tools enabled is reported
+ * with the list of its tools: it is the likely state of a server just added to try it, and the
+ * list is what the author needs to choose from. Reading a server's tools opens its shared
+ * connection, as the agent's first session would, so this check does I/O when the spec has MCP
+ * servers; a server that cannot be reached is reported, not thrown. The read waits as long as the
+ * server's connector and tool listing do — the same wait the agent's first session would have.
+ *
  * <p><b>What it does not cover.</b> A wrong strategy name already fails loudly at the first
- * task ({@code ExecutionPlanner}), and the runtime exposes no registry of MCP server ids to
- * compare against. A tool hidden from an agent by an authorization scope still counts as
- * known: it exists, it is merely not visible to that caller.
+ * task ({@code ExecutionPlanner}). A tool hidden from an agent by an authorization scope still
+ * counts as known: it exists, it is merely not visible to that caller.
  *
  * <p>Stateless; thread-safe.
  */
@@ -49,8 +60,10 @@ public final class AgentSpecCheck {
         Objects.requireNonNull(runtime, "runtime must not be null");
         AgentConfig config = spec.config();
         List<String> problems = new ArrayList<>();
-        for (String tool : config.execution().enabledTools()) {
-            if (runtime.toolRegistry().findById(tool).isEmpty()) {
+        List<String> enabledTools = config.execution().enabledTools();
+        Set<String> mcpTools = checkMcpServers(config.execution().mcpServerIds(), enabledTools, runtime, problems);
+        for (String tool : enabledTools) {
+            if (!mcpTools.contains(tool) && runtime.toolRegistry().findById(tool).isEmpty()) {
                 problems.add("tool '" + tool + "' (execution.tools) is not registered, so the agent would "
                         + "silently run without it");
             }
@@ -60,6 +73,42 @@ public final class AgentSpecCheck {
             checkModel(config.llm().fallbacks().get(index), "llm.fallbacks[" + index + "]", runtime, problems);
         }
         return problems;
+    }
+
+    /**
+     * Reports the attached MCP servers that are not registered, cannot be reached, or have none
+     * of their tools enabled.
+     *
+     * @return the ids of the tools the reachable servers expose
+     */
+    private static Set<String> checkMcpServers(List<String> servers, List<String> enabledTools,
+                                               AraRuntime runtime, List<String> problems) {
+        Set<String> exposed = new HashSet<>();
+        for (String server : servers) {
+            Optional<List<String>> tools;
+            try {
+                tools = runtime.mcpToolIds(server);
+            } catch (RuntimeException e) {
+                problems.add("MCP server '" + server + "' (execution.mcpServers) could not be reached to list "
+                        + "its tools: " + e.getMessage());
+                continue;
+            }
+            if (tools.isEmpty()) {
+                // Not necessarily a mistake: an id the runtime does not manage is left to the
+                // deployment's own toolRegistryFactory, which this check cannot see into. The
+                // message says so, rather than calling it wrong or staying silent about a typo.
+                problems.add("MCP server '" + server + "' (execution.mcpServers) is not registered with "
+                        + "mcpServer(...) on the runtime; unless the deployment's own tool registry serves it, "
+                        + "the agent would silently run without its tools; registered: " + runtime.mcpServerIds());
+                continue;
+            }
+            exposed.addAll(tools.get());
+            if (tools.get().stream().noneMatch(enabledTools::contains)) {
+                problems.add("MCP server '" + server + "' (execution.mcpServers) is attached but none of its "
+                        + "tools is in execution.tools, so the agent cannot use it; its tools: " + tools.get());
+            }
+        }
+        return exposed;
     }
 
     private static void checkModel(LlmProfile profile, String path, AraRuntime runtime, List<String> problems) {

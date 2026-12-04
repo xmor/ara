@@ -19,7 +19,7 @@ import java.util.Optional;
  *
  * <p>Two conditions, both deliberate. The runtime only wraps a registry with this when it has a
  * store (without one there is no media to show, and {@code MediaAccess} is absent). And the tool is
- * added only on an <em>explicit</em> listing — never in the "all tools" mode — so an agent that
+ * added only when it is listed — never implicitly — so an agent that
  * existed before media in tool results sees the same tool catalog, and therefore the same prompt,
  * as it did. It sits beside {@code DelegatingToolRegistry} rather than inside it because that one
  * is about delegation: reusing its opt-in ({@code delegate_task} listed) would tie two unrelated
@@ -47,7 +47,7 @@ public final class MediaToolRegistry implements ToolRegistry {
     }
 
     private List<AraTool> withViewMedia(List<String> enabledToolIds, List<AraTool> resolved) {
-        boolean listed = enabledToolIds != null && enabledToolIds.contains(ViewMediaTool.TOOL_ID);
+        boolean listed = enabledToolIds.contains(ViewMediaTool.TOOL_ID);
         boolean present = resolved.stream().anyMatch(t -> ViewMediaTool.TOOL_ID.equals(t.toolId()));
         if (!listed || present) {
             return resolved;

@@ -28,7 +28,8 @@ import static io.ara.runtime.spec.DocumentFields.stringArray;
  * null and a round trip returns what it was given.
  *
  * <p><b>Authority fields are in the document.</b> {@code grantedScopes}, {@code
- * requiredScopes}, {@code humanApprovalRequired} and {@code requiresApproval} are part of
+ * requiredScopes}, {@code humanApprovalRequired}, {@code requiresApproval} and {@code
+ * approvalRequiredTools} are part of
  * {@code ExecutionConfig}; leaving them out would make an export lossy. Decoding is pure and
  * does not decide who may import: that stays with whoever calls {@code createAgent}, the same
  * as for a config built in Java. Treat a document with the trust of a configuration file an
@@ -58,6 +59,7 @@ final class ExecutionDocument {
         set(builder::requiredScopes, execution.stringList("requiredScopes"));
         set(builder::requiresApproval, execution.bool("requiresApproval"));
         set(builder::asyncSupport, execution.enumValue("asyncSupport", AsyncSupport.class));
+        set(builder::approvalRequiredTools, execution.stringList("approvalRequiredTools"));
         decodeAsyncDelegation(execution, builder);
         execution.finish();
     }
@@ -126,6 +128,10 @@ final class ExecutionDocument {
             ObjectNode async = out.putObject("asyncDelegation");
             async.put("maxConcurrent", execution.asyncDelegation().maxConcurrent());
             async.put("maxResultChars", execution.asyncDelegation().maxResultChars());
+        }
+        // Written only when some tool requires approval, for the same reason.
+        if (execution.approvalRequiredTools() != null) {
+            out.set("approvalRequiredTools", stringArray(execution.approvalRequiredTools()));
         }
         return out;
     }

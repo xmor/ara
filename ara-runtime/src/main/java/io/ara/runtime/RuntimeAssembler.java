@@ -306,7 +306,9 @@ final class RuntimeAssembler {
 
         return factoryBuilder
                 .toolRegistryFactory(agentCfg ->
-                        buildToolChain(agentCfg, perAgentToolRegistry, messageBus, registry))
+                        buildBaseTools(agentCfg, perAgentToolRegistry, messageBus, registry))
+                .toolPolicies(this::applyToolPolicies)
+                .approvalGate(b.approvalGate)
                 .memoryManagerFactory(memFactory)
                 // ADR-0091 D3: when the builder set a scoped memory factory, it supersedes
                 // memFactory per session (which stays as the fallback AgentFactory requires).
@@ -324,16 +326,15 @@ final class RuntimeAssembler {
     }
 
     /**
-     * Composes the full per-agent tool registry: the resolved base, wrapped for
-     * delegation (ADR-0077 D2), then scope-filtered for the caller, then gated for HITL
-     * when a gate is configured (ADR-0067 D6), then instrumented for OTel spans.
+     * The tools an agent has before any policy: the resolved base registry, wrapped for
+     * delegation (ADR-0077 D2) and, when there is media to show, for {@code view_media}. The
+     * session wiring adds the agent's MCP tools on top of these, then wraps everything in
+     * {@link #applyToolPolicies}.
      *
-     * <p>The scope filter sits <em>outside</em> the approval gate on purpose:
-     * {@code ApprovalToolRegistry} waits for a human (or suspends the run) before
-     * delegating, so a call this caller's scopes will never allow must be refused
-     * before an operator is asked — otherwise the attention (or the suspension) is
-     * spent on an action that cannot run. Telemetry stays outermost so even a refusal
-     * is visible as a span.
+     * <p>Delegation and media stay underneath the MCP tools, where they always were: only the
+     * policies had to move above them. Moving delegation too would also put its namespace
+     * stripping ({@code functions.delegate_task} → {@code delegate_task}) in front of every MCP
+     * id, a change of behaviour nobody needs.
      *
      * <p>ADR-0077 D2's declared gap, closed: ownGrantedScopes now reflects this
      * agent's own {@code AgentConfig.grantedScopes()} instead of the implicit
@@ -349,13 +350,8 @@ final class RuntimeAssembler {
      * only at dispatch. A task with no scope channel yields {@code null} and skips the
      * pre-check: with no authority to judge by, the bus-side dispatch check — which
      * names the specific reason — remains the only gate.
-     *
-     * <p>ADR-0067 D6: insert the approval decorator whenever a gate is configured, and
-     * let it decide per call whether a gate is needed (agent flag OR the tool's own
-     * {@code ToolSpec.approvalRequired()}) — so a high-risk tool is gated even when
-     * the agent's flag is false.
      */
-    private ToolRegistry buildToolChain(AgentConfig agentCfg,
+    private ToolRegistry buildBaseTools(AgentConfig agentCfg,
                                         Function<AgentConfig, ToolRegistry> perAgentToolRegistry,
                                         LocalMessageBus messageBus, AgentRegistry registry) {
         ToolRegistry base = new DelegatingToolRegistry(
@@ -378,11 +374,35 @@ final class RuntimeAssembler {
         if (b.mediaStore != io.ara.core.media.MediaStore.noop()) {
             base = new io.ara.runtime.media.MediaToolRegistry(base);
         }
-        ToolRegistry scoped = new ScopeFilteringToolRegistry(base);
-        ToolRegistry withApproval = b.approvalGate != null
-                ? new ApprovalToolRegistry(scoped, b.approvalGate, agentCfg)
-                : scoped;
-        return new TelemetryToolRegistry(withApproval, b.telemetry);
+        return base;
+    }
+
+    /**
+     * Wraps a session's complete tool registry — {@link #buildBaseTools} plus the agent's MCP
+     * tools — in the policies every call must pass, from the inside out: the HITL gate
+     * (ADR-0067 D6), the scope filter for the caller, then OTel spans. Applied by
+     * the session wiring on top of the MCP tools, so they pass these policies like every other
+     * tool; built into the per-agent registry instead, as it used to be, the policies sat
+     * underneath the MCP tools, which ran with no scope check, no approval and no span.
+     *
+     * <p>The scope filter sits <em>outside</em> the approval gate on purpose:
+     * {@code ApprovalToolRegistry} waits for a human (or suspends the run) before
+     * delegating, so a call this caller's scopes will never allow must be refused
+     * before an operator is asked — otherwise the attention (or the suspension) is
+     * spent on an action that cannot run. The chain used to nest them the other way round,
+     * contradicting this very rule. Telemetry stays outermost so even a refusal is visible as
+     * a span.
+     *
+     * <p>ADR-0067 D6: the approval decorator decides per call whether a gate is needed (agent
+     * flag, the agent's {@code approvalRequiredTools}, or the tool's own
+     * {@code ToolSpec.approvalRequired()}) — so a high-risk tool is gated even when the agent's
+     * flag is false. It is inserted even when the runtime has no gate, and then refuses those
+     * calls: left out, as it used to be without a gate, it let every one of them run unapproved.
+     */
+    private ToolRegistry applyToolPolicies(AgentConfig agentCfg, ToolRegistry allTools) {
+        ToolRegistry withApproval = new ApprovalToolRegistry(allTools, b.approvalGate, agentCfg);
+        ToolRegistry scoped = new ScopeFilteringToolRegistry(withApproval);
+        return new TelemetryToolRegistry(scoped, b.telemetry);
     }
 
     /**

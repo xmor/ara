@@ -48,8 +48,18 @@ class ScopeVerifierApprovalTest {
     }
 
     @Test
-    void noGateConfigured_isANoOp_evenIfTheAgentRequiresApproval() {
+    void noGateConfigured_refusesAnAgentThatRequiresApproval() {
+        // It used to be a no-op, letting the invocation through unapproved: nobody can approve
+        // it, so it must not run.
         AraAgent agent = agentRequiringApproval(true);
+        AuthorizationException refused = assertThrows(AuthorizationException.class,
+                () -> ScopeVerifier.checkApproved(agent, null, "caller", ScopeSet.EMPTY));
+        assertEquals(AuthorizationException.Reason.APPROVAL_REQUIRED, refused.reason());
+    }
+
+    @Test
+    void noGateConfigured_isANoOp_forAnAgentThatDoesNotRequireApproval() {
+        AraAgent agent = agentRequiringApproval(false);
         assertDoesNotThrow(() -> ScopeVerifier.checkApproved(agent, null, "caller", ScopeSet.EMPTY));
     }
 

@@ -113,8 +113,7 @@ public final class PlanExecuteStrategy implements ExecutionStrategy {
 
         // Resolved against this task, not the caller-independent catalog: the planner must
         // never be shown a tool that this caller will be denied at dispatch.
-        List<AraTool> resolvedTools = tools.resolveEnabled(
-                config.enabledTools() != null ? config.enabledTools() : List.of(), task);
+        List<AraTool> resolvedTools = tools.resolveEnabled(config.enabledTools(), task);
         if (resolvedTools.stream().anyMatch(tool -> CloseStep.TOOL_ID.equals(tool.toolId()))) {
             // Failing here, rather than letting the agent's tool shadow ours or ours shadow its,
             // is the only outcome that cannot silently break a step: one of the two would stop
@@ -284,7 +283,7 @@ public final class PlanExecuteStrategy implements ExecutionStrategy {
                 return Optional.of(tally.fail("Cancelled"));
             }
             run.checkTimeout();
-            if (tally.iterations >= run.maxIterations()) {
+            if (tally.iterations() >= run.maxIterations()) {
                 return Optional.of(tally.fail(
                         "Max iterations reached while executing step " + (progress.stepIdx + 1)));
             }
@@ -337,16 +336,16 @@ public final class PlanExecuteStrategy implements ExecutionStrategy {
     }
 
     /**
-     * Runs every step in {@code batch} on its own virtual thread, each against a {@link
-     * PlanTally} local to that worker — {@code PlanTally} is not thread-safe and steps run one
-     * at a time outside of a batch, so concurrent steps must not share one. Bounded by
+     * Runs every step in {@code batch} on its own virtual thread, each against a worker copy of
+     * {@link PlanTally}: the copies share the run's usage counters, which are thread-safe, but
+     * each keeps its own steps and notes, which are not. Bounded by
      * {@code run.deadline()}, mirroring {@code ReactExecutionSupport.dispatchParallel}: a worker
      * still running when the deadline passes is interrupted and abandoned, never joined, so a
      * step blocked in a tool call cannot strand the whole batch past the task's own timeout.
      *
-     * <p>Local tallies are merged into {@code tally} by the caller, in {@code batch} order — not
-     * completion order — immediately after this returns, so the trace and the accumulated token
-     * counts read the same regardless of which worker happened to finish first.
+     * <p>The workers' steps and notes are merged into {@code parentTally} in {@code batch} order —
+     * not completion order — before this returns, so the trace reads the same regardless of which
+     * worker happened to finish first.
      *
      * @return each step's outcome, in the same order as {@code batch}; a worker that was still
      *         running at the deadline reports {@link StepOutcome.Failed} naming the timeout
@@ -362,10 +361,10 @@ public final class PlanExecuteStrategy implements ExecutionStrategy {
         for (int i = 0; i < n; i++) {
             int idx = i;
             int stepIdx = batch.get(i);
-            // Each worker gets its own PlanTally, seeded with the parent's running totals so
-            // iteration/token/budget accounting carries over — but notes and steps recorded
-            // during this step land only in the local copy until the merge, so two concurrent
-            // steps never race on the same list.
+            // Each worker gets its own PlanTally: it shares the parent's usage counters, so every
+            // limit sees the whole run's spend while the batch runs, but the notes and steps
+            // recorded during this step land only in the local copy until the merge, so two
+            // concurrent steps never race on the same list.
             PlanTally local = parentTally.copyForWorker();
             localTallies[idx] = local;
             workers.add(Thread.ofVirtual().start(run.tools().wrapForPropagation(() -> {
@@ -395,8 +394,8 @@ public final class PlanExecuteStrategy implements ExecutionStrategy {
             log.warn("Parallel step batch {} interrupted for task [{}]", batch, run.task().taskId());
         }
 
-        // Merge in batch (= plan) order, not completion order: the trace and the usage totals
-        // must read the same every run, regardless of which worker happened to finish first.
+        // Merge in batch (= plan) order, not completion order: the trace must read the same every
+        // run, regardless of which worker happened to finish first.
         for (int i = 0; i < n; i++) {
             if (localOutcomes[i] == null) {
                 localOutcomes[i] = new StepOutcome.Failed("step " + (batch.get(i) + 1)
@@ -499,10 +498,9 @@ public final class PlanExecuteStrategy implements ExecutionStrategy {
             return tally.fail("Cancelled");
         }
         run.checkTimeout();
-        if (tally.iterations >= run.maxIterations()) {
+        if (!tally.tryStartIteration(run.maxIterations())) {
             return tally.fail("Max iterations reached before synthesis");
         }
-        tally.iterations++;
 
         LlmCompletion completion;
         try {
@@ -516,10 +514,7 @@ public final class PlanExecuteStrategy implements ExecutionStrategy {
             return tally.fail("Synthesis failed: " + ReactExecutionSupport.describeLlmFailure(e));
         }
         run.checkTimeout();
-        tally.addUsage(completion);
-        ExecutionResult budgetExceeded = ReactExecutionSupport.chargeRunBudget(
-                run.config(), run.task(), completion.promptTokens(), completion.outputTokens(),
-                tally.iterations, tally.promptTokens, tally.outputTokens, tally.steps);
+        ExecutionResult budgetExceeded = tally.charge(run, completion);
         if (budgetExceeded != null) {
             return budgetExceeded;
         }
@@ -531,16 +526,15 @@ public final class PlanExecuteStrategy implements ExecutionStrategy {
             log.warn("Synthesis returned empty response, falling back to step results");
             finalAnswer = buildFallbackAnswer(progress.plan, progress.results);
         }
-        tally.record(ExecutionStep.finalAnswer(finalAnswer, tally.iterations));
-        return ExecutionResult.success(finalAnswer, tally.iterations,
-                tally.promptTokens, tally.outputTokens, tally.steps);
+        tally.record(ExecutionStep.finalAnswer(finalAnswer, tally.iterations()));
+        return tally.succeed(finalAnswer);
     }
 
     /** Whether a step that went wrong may be answered with another planning call. */
     private static boolean mayReplan(String replanPolicy, int replanAttempts, PlanRun run, PlanTally tally) {
         return "on_failure".equalsIgnoreCase(replanPolicy)
                 && replanAttempts < MAX_REPLAN_ATTEMPTS
-                && tally.iterations < run.maxIterations();
+                && tally.iterations() < run.maxIterations();
     }
 
     /**

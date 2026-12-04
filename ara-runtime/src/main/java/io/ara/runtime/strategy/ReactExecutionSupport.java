@@ -850,6 +850,28 @@ final class ReactExecutionSupport {
      * output) blocked the whole agent indefinitely, ignoring {@code executionTimeout}.
      * Starting a virtual thread costs microseconds; an unbounded wait costs the session.
      */
+    /**
+     * Runs one tool call and turns an exception it throws into a failed {@link ToolResult}, so
+     * the model reads "this call failed, because …" and can react — retry with other arguments,
+     * pick another tool, or answer without it. A tool that throws is a failed action, not a
+     * failed run: the scope filter, for one, refuses an unauthorised call by throwing, and that
+     * refusal must reach the model, not abort the task.
+     *
+     * <p>The one place this decision lives for every strategy that dispatches tools (the ReAct
+     * family and plan_execute): plan_execute used to let the exception escape and fail the whole
+     * run, losing every step already done, while ReAct reported it — the same tool error ended
+     * two runs in two different ways. The run's own deadline and cancellation are not affected:
+     * they are enforced around this call, by whoever waits for it.
+     */
+    static ToolResult executeTool(ToolRegistry tools, String toolId, String argumentJson, AgentTask task) {
+        try {
+            return tools.execute(toolId, argumentJson, task);
+        } catch (RuntimeException e) {
+            log.warn("Tool [{}] threw an exception; reported to the model as a failed call", toolId, e);
+            return ToolResult.failure(toolId, "Unexpected error: " + e.getMessage());
+        }
+    }
+
     private static boolean dispatchBounded(List<ToolCallParser.ToolCallRequest> calls, ReActSupport.DispatchContext ctx) {
         int n = calls.size();
         Map<Integer, ToolResult> results = new ConcurrentHashMap<>(n);
@@ -882,10 +904,7 @@ final class ReactExecutionSupport {
             // make the tool.execute span below appear as an unrelated root span.
             workers.add(Thread.ofVirtual().start(tools.wrapForPropagation(() -> {
                 try {
-                    results.put(idx, tools.execute(tcr.toolId(), tcr.argumentJson(), dispatchTask));
-                } catch (Exception e) {
-                    results.put(idx, ToolResult.failure(tcr.toolId(),
-                            "Unexpected error: " + e.getMessage()));
+                    results.put(idx, executeTool(tools, tcr.toolId(), tcr.argumentJson(), dispatchTask));
                 } finally {
                     latch.countDown();
                 }

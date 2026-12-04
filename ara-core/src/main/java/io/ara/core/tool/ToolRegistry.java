@@ -19,7 +19,8 @@ public interface ToolRegistry {
     /**
      * Returns all tools currently enabled for the given list of tool identifiers.
      *
-     * @param enabledToolIds the identifiers declared in {@code AgentConfig.enabledTools()}
+     * @param enabledToolIds the identifiers declared in {@code AgentConfig.enabledTools()}: never
+     *                       {@code null}, and an empty list enables no tool
      * @return an immutable list of matching tools; empty if none match
      */
     List<AraTool> resolveEnabled(List<String> enabledToolIds);

@@ -174,13 +174,41 @@ class ApprovalToolRegistryTest {
      * not something shaped like a Java record dump.
      */
     @Test
-    void modified_withANonStringPayload_fallsBackToTheOriginalArguments() {
+    void modified_withANonStringPayload_runsTheCorrectedArgumentsWrittenAsJson() {
+        // It used to fall back to the original arguments — the ones the reviewer had corrected.
         RecordingRegistry delegate = new RecordingRegistry();
         ToolResult result = gated(delegate, new ScriptedGate(new ApprovalDecision.Modified(java.util.Map.of("id", 7))))
                 .execute("delete_record", ARGS);
 
         assertTrue(result.isSuccess());
-        assertEquals(List.of(new RecordingRegistry.Call("delete_record", ARGS, false)), delegate.calls);
+        assertEquals(List.of(new RecordingRegistry.Call("delete_record", "{\"id\":7}", false)), delegate.calls);
+    }
+
+    @Test
+    void modified_withAPayloadThatCannotBeWrittenAsJson_runsNothing() {
+        RecordingRegistry delegate = new RecordingRegistry();
+        Object unwritable = new Object() {
+            @SuppressWarnings("unused") public Object getSelf() { return this; }   // a cycle Jackson refuses
+        };
+        ToolResult result = gated(delegate, new ScriptedGate(new ApprovalDecision.Modified(unwritable)))
+                .execute("delete_record", ARGS);
+
+        assertFalse(result.isSuccess());
+        assertTrue(delegate.calls.isEmpty(), "neither the original nor a guessed version may run");
+    }
+
+    @Test
+    void noGate_refusesACallThatNeedsOne_andRunsTheOthers() {
+        RecordingRegistry delegate = new RecordingRegistry();
+        ApprovalToolRegistry forced = new ApprovalToolRegistry(delegate, null, config());
+
+        ToolResult refused = forced.execute("delete_record", ARGS);
+
+        assertFalse(refused.isSuccess());
+        assertTrue(refused.error().contains("requires human approval"), refused.error());
+        assertTrue(delegate.calls.isEmpty());
+        assertTrue(forced.approvalRequestFor("delete_record", ARGS, io.ara.core.agent.AgentTask.of("x")).isEmpty(),
+                "with nobody to answer, the run must not suspend on a request");
     }
 
     @Test
@@ -408,8 +436,6 @@ class ApprovalToolRegistryTest {
 
         assertThrows(NullPointerException.class,
                 () -> new ApprovalToolRegistry(null, gate, config()));
-        assertThrows(NullPointerException.class,
-                () -> new ApprovalToolRegistry(delegate, null, config()));
         assertThrows(NullPointerException.class,
                 () -> new ApprovalToolRegistry(delegate, gate, null));
         assertThrows(NullPointerException.class,

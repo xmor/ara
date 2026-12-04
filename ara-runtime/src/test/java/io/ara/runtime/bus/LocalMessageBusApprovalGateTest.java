@@ -89,11 +89,23 @@ class LocalMessageBusApprovalGateTest {
     }
 
     @Test
-    void request_withNoGateConfigured_ignoresTheAgentsRequiresApprovalFlag_zeroBehaviorChange() {
+    void request_withNoGateConfigured_refusesAnAgentThatRequiresApproval_andNeverInvokesIt() {
+        // The flag used to be ignored without a gate, and the agent ran unapproved.
         AgentRegistry registry = new AgentRegistry();
         AtomicBoolean invoked = new AtomicBoolean();
         registry.register(agentRequiringApproval(true, invoked));
-        // The two-arg constructor — no ApprovalGate — is the pre-Fase-7 shape.
+        LocalMessageBus bus = new LocalMessageBus(registry);
+
+        assertThrows(AuthorizationException.class,
+                () -> bus.request(AgentMessage.of("caller", "target", "do it"), Duration.ofSeconds(5)));
+        assertFalse(invoked.get());
+    }
+
+    @Test
+    void request_withNoGateConfigured_invokesAnAgentThatDoesNotRequireApproval() {
+        AgentRegistry registry = new AgentRegistry();
+        AtomicBoolean invoked = new AtomicBoolean();
+        registry.register(agentRequiringApproval(false, invoked));
         LocalMessageBus bus = new LocalMessageBus(registry);
 
         assertDoesNotThrow(() -> bus.request(AgentMessage.of("caller", "target", "do it"), Duration.ofSeconds(5)));

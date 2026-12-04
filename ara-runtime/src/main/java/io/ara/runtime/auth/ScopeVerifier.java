@@ -67,20 +67,24 @@ public final class ScopeVerifier {
      * delegating <em>to</em> {@code target} in the first place, checked only after {@link
      * #checkAuthorized} has already passed (scopes are necessary but not sufficient).
      *
-     * <p>A no-op — same as calling this method not existing — unless {@code target.config()
-     * .requiresApproval()} is {@code true} <em>and</em> {@code gate} is non-null: an agent
-     * that never opted in, or a caller with no {@link ApprovalGate} configured, sees zero
-     * behavior change.
+     * <p>A no-op for an agent that did not opt in ({@code requiresApproval} false). For one that
+     * did, a missing {@code gate} refuses the invocation: nobody can approve it, and an
+     * invocation that requires approval never runs without it. It used to be a no-op too,
+     * letting the invocation through unapproved.
      *
-     * @throws AuthorizationException {@code APPROVAL_REQUIRED} if the gate rejects, times
-     *                                out, or otherwise fails to produce {@link
+     * @throws AuthorizationException {@code APPROVAL_REQUIRED} if there is no gate, or the gate
+     *                                rejects, times out, or otherwise fails to produce {@link
      *                                ApprovalDecision.Approved}/{@link ApprovalDecision.Modified}
      */
     public static void checkApproved(AraAgent target, ApprovalGate gate, String actorId, ScopeSet effective) {
         Objects.requireNonNull(target,    "target must not be null");
         Objects.requireNonNull(effective, "effective must not be null");
-        if (gate == null || !target.config().requiresApproval()) {
+        if (!target.config().requiresApproval()) {
             return;
+        }
+        if (gate == null) {
+            throw new AuthorizationException(AuthorizationException.Reason.APPROVAL_REQUIRED,
+                    target.agentId().value(), ScopeSet.EMPTY, effective);
         }
         Objects.requireNonNull(actorId, "actorId must not be null when an ApprovalGate is configured");
 

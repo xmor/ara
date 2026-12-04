@@ -4,8 +4,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -41,6 +43,9 @@ import io.ara.runtime.strategy.ExecutionPlanner;
 import io.ara.runtime.wiring.DefaultResourceRegistry;
 import io.ara.runtime.wiring.DefaultWiringFactory;
 import io.ara.runtime.wiring.DrainPolicy;
+import io.ara.core.hitl.ApprovalGate;
+import io.ara.runtime.hitl.ApprovalSettings;
+import io.ara.runtime.wiring.Lease;
 import io.ara.runtime.wiring.McpServerBinding;
 import io.ara.runtime.wiring.WiringFactory;
 
@@ -101,6 +106,9 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
      */
     private final Function<MemoryScope, MemoryManager> scopedMemoryManagerFactory;
     private final Function<AgentConfig, ToolRegistry>  toolRegistryFactory;
+    private final BiFunction<AgentConfig, ToolRegistry, ToolRegistry> toolPolicies;
+    /** {@code null} when no gate is configured; then no agent asking for approval may be built. */
+    private final ApprovalGate approvalGate;
     private final ExecutionPlanner executionPlanner;
     private final List<AgentInterceptor> interceptors;
     private final AgentRegistry registry;
@@ -162,6 +170,8 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
         this.memoryManagerFactory = builder.memoryManagerFactory;
         this.scopedMemoryManagerFactory = builder.scopedMemoryManagerFactory;
         this.toolRegistryFactory  = builder.toolRegistryFactory;
+        this.toolPolicies         = builder.toolPolicies;
+        this.approvalGate         = builder.approvalGate;
         this.executionPlanner     = builder.executionPlanner;
         this.interceptors         = List.copyOf(builder.interceptors);
         this.registry             = builder.registry;
@@ -367,6 +377,7 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
      * registry gets rebuilt.
      */
     private AgentInstance buildInstance(AgentConfig config) {
+        requireApprovalGateIfAsked(config);
         // ADR-0091 D3: the scoped factory receives the session id instead of it being discarded
         // here; the unscoped factory keeps the old contract (same manager regardless of session).
         Function<SessionId, MemoryManager> sessionMemoryFactory = scopedMemoryManagerFactory != null
@@ -375,10 +386,30 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
         ToolRegistry toolRegistry = toolRegistryFactory.apply(config);
         WiringFactory wiringFactory = new DefaultWiringFactory(
                 llmTransports, defaultLlmClientId, mcpTransports, mcpServers, cfg -> toolRegistry,
-                mediaStore, telemetry, artifactExtractor, circuitStates);
+                mediaStore, telemetry, artifactExtractor, circuitStates, toolPolicies);
         AgentInterceptorChain chain = new AgentInterceptorChain(interceptors);
         return new AgentInstance(config, wiringFactory, sessionMemoryFactory, executionPlanner, chain, telemetry, sessionStore,
                 checkpointStore, suspensionListener);
+    }
+
+    /**
+     * Refuses an agent whose settings ask for a human's approval when this factory has no gate to
+     * ask through. Every agent is built through {@link #buildInstance}, created or replaced, so
+     * this is the one check. It used to be missing: the settings were accepted and ignored, and the
+     * agent's actions ran unapproved.
+     *
+     * @throws IllegalStateException naming the settings that ask for approval
+     */
+    private void requireApprovalGateIfAsked(AgentConfig config) {
+        if (approvalGate != null) {
+            return;
+        }
+        List<String> settings = ApprovalSettings.all(config);
+        if (!settings.isEmpty()) {
+            throw new IllegalStateException("Agent '" + config.agentId().value() + "' asks for human approval ("
+                    + String.join(", ", settings) + "), but the runtime has no approval gate; configure one with "
+                    + "AraRuntime.builder().approvalGate(...)");
+        }
     }
 
     /**
@@ -461,6 +492,30 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
      * DrainPolicy} — use {@link DrainPolicy.Forced} to evict sessions still pinned to
      * the retired connection immediately instead of letting them drain naturally.
      */
+    /** The ids of the MCP servers registered on this factory, in registration order. */
+    public List<String> mcpServerIds() {
+        return List.copyOf(mcpServers.keySet());
+    }
+
+    /**
+     * The ids of the tools MCP server {@code serverId} exposes, read through the same shared
+     * connection the sessions use: it is opened if no session has opened it yet, and released
+     * once the tools are read. Meant for checking a configuration before it runs, so a missing
+     * or misspelt tool is found before an agent silently runs without it.
+     *
+     * @return the tool ids, or empty when {@code serverId} is not a registered server
+     * @throws RuntimeException whatever opening the connection or listing the tools throws
+     */
+    public Optional<List<String>> mcpToolIds(String serverId) {
+        McpServerBinding binding = mcpServers.get(serverId);
+        if (binding == null) {
+            return Optional.empty();
+        }
+        try (Lease<McpClient> lease = mcpTransports.pinOrCreate(serverId, binding::connector)) {
+            return Optional.of(binding.toolsAdapter().apply(lease.get()).stream().map(AraTool::toolId).toList());
+        }
+    }
+
     public long publishMcpServer(String serverId, Supplier<McpClient> newConnector, DrainPolicy policy) {
         if (mcpTransports == null) {
             throw new IllegalStateException(
@@ -515,6 +570,8 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
         private Function<AgentConfig, MemoryManager>  memoryManagerFactory;
         private Function<MemoryScope, MemoryManager>  scopedMemoryManagerFactory;
         private Function<AgentConfig, ToolRegistry>   toolRegistryFactory;
+        private BiFunction<AgentConfig, ToolRegistry, ToolRegistry> toolPolicies = (config, tools) -> tools;
+        private ApprovalGate approvalGate;
         private ExecutionPlanner  executionPlanner;
         private List<AgentInterceptor> interceptors = List.of();
         private AgentRegistry registry;
@@ -668,6 +725,26 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
          */
         public Builder toolRegistryFactory(Function<AgentConfig, ToolRegistry> factory) {
             this.toolRegistryFactory = Objects.requireNonNull(factory, "factory must not be null");
+            return this;
+        }
+
+        /**
+         * Sets the policies wrapped around each session's complete tool registry — the one from
+         * {@link #toolRegistryFactory} plus the tools of the agent's MCP servers — so every tool,
+         * MCP included, passes them. None by default.
+         */
+        public Builder toolPolicies(BiFunction<AgentConfig, ToolRegistry, ToolRegistry> policies) {
+            this.toolPolicies = Objects.requireNonNull(policies, "policies must not be null");
+            return this;
+        }
+
+        /**
+         * The gate the runtime asks humans through. The factory itself only checks it is there:
+         * an agent whose settings ask for approval is refused when it is not. {@code null} (the
+         * default) for none.
+         */
+        public Builder approvalGate(ApprovalGate gate) {
+            this.approvalGate = gate;
             return this;
         }
 

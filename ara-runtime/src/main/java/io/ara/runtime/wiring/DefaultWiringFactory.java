@@ -20,9 +20,11 @@ import io.ara.runtime.llm.LoggingLlmClient;
 import io.ara.runtime.llm.MediaResolvingLlmClient;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -48,6 +50,14 @@ public final class DefaultWiringFactory implements WiringFactory {
     private final ResourceRegistry<Supplier<McpClient>, McpClient> mcpTransports;
     private final Map<String, McpServerBinding> mcpServers;
     private final Function<AgentConfig, ToolRegistry> statelessToolRegistryFactory;
+    /**
+     * Wraps a session's complete tool registry — the stateless one and the MCP tools leased for
+     * the session — in the runtime's policies (scope filter, approval gate, telemetry). Applied
+     * last, on top of the MCP tools, so no tool reaches the model without passing them: applied
+     * inside {@code statelessToolRegistryFactory} instead, as it used to be, they sat underneath
+     * the MCP tools, which then ran with no scope check, no approval and no span.
+     */
+    private final BiFunction<AgentConfig, ToolRegistry, ToolRegistry> toolPolicies;
     private final MediaStore mediaStore;
     private final AraTelemetry telemetry;
     private final ArtifactSink artifactSink;
@@ -159,6 +169,28 @@ public final class DefaultWiringFactory implements WiringFactory {
             ArtifactExtractor artifactExtractor,
             CircuitStateRegistry circuitStates
     ) {
+        this(llmTransports, defaultLlmClientId, mcpTransports, mcpServers, statelessToolRegistryFactory,
+                mediaStore, telemetry, artifactExtractor, circuitStates, (config, tools) -> tools);
+    }
+
+    /**
+     * @param toolPolicies wraps each session's complete tool registry, MCP tools included, in the
+     *                     policies every call must pass; {@code (config, tools) -> tools} for none
+     *                     (the default of the shorter constructors)
+     */
+    public DefaultWiringFactory(
+            ResourceRegistry<LlmTransport, LlmClient> llmTransports,
+            String defaultLlmClientId,
+            ResourceRegistry<Supplier<McpClient>, McpClient> mcpTransports,
+            Map<String, McpServerBinding> mcpServers,
+            Function<AgentConfig, ToolRegistry> statelessToolRegistryFactory,
+            MediaStore mediaStore,
+            AraTelemetry telemetry,
+            ArtifactExtractor artifactExtractor,
+            CircuitStateRegistry circuitStates,
+            BiFunction<AgentConfig, ToolRegistry, ToolRegistry> toolPolicies
+    ) {
+        this.toolPolicies                  = Objects.requireNonNull(toolPolicies, "toolPolicies must not be null");
         this.mediaStore                    = Objects.requireNonNull(mediaStore, "mediaStore must not be null");
         this.artifactSink                  = ArtifactSink.of(artifactExtractor, mediaStore);
         this.llmTransports                = Objects.requireNonNull(llmTransports, "llmTransports must not be null");
@@ -168,6 +200,35 @@ public final class DefaultWiringFactory implements WiringFactory {
         this.statelessToolRegistryFactory  = Objects.requireNonNull(statelessToolRegistryFactory, "statelessToolRegistryFactory must not be null");
         this.telemetry                     = Objects.requireNonNull(telemetry, "telemetry must not be null");
         this.circuitStates                 = Objects.requireNonNull(circuitStates, "circuitStates must not be null");
+    }
+
+    /**
+     * Fails when a tool the agent enabled has more than one owner: two of its MCP servers expose
+     * the same name, or an MCP server exposes the name of a tool the agent already has. Such a
+     * name used to resolve silently to whichever came first — the MCP tool over the agent's own,
+     * the later server over the earlier one — so the model could run a tool other than the one it
+     * was given, with nothing to say so. Only enabled names are checked: two servers that both
+     * expose a tool this agent does not use are no problem for it.
+     *
+     * @throws IllegalStateException naming the tool and its owners; the session is not built
+     */
+    private static void requireUnambiguousTools(AgentConfig config, Map<String, List<String>> serversByToolId,
+                                                ToolRegistry baseRegistry) {
+        for (String toolId : config.enabledTools()) {
+            List<String> servers = serversByToolId.getOrDefault(toolId, List.of());
+            boolean alsoInRegistry = !servers.isEmpty() && baseRegistry.findById(toolId).isPresent();
+            if (servers.size() > 1 || alsoInRegistry) {
+                List<String> owners = new ArrayList<>();
+                servers.forEach(server -> owners.add("MCP server '" + server + "'"));
+                if (alsoInRegistry) {
+                    owners.add("the agent's tool registry");
+                }
+                throw new IllegalStateException("Agent '" + config.agentId().value() + "' enables tool '"
+                        + toolId + "', which is exposed by more than one source: " + String.join(", ", owners)
+                        + ". Keep only one of them for this agent (remove a server from mcpServerIds, or the "
+                        + "tool from the registry), so the name says which tool runs.");
+            }
+        }
     }
 
     @Override
@@ -234,20 +295,26 @@ public final class DefaultWiringFactory implements WiringFactory {
             }
 
             List<AraTool> mcpTools = new ArrayList<>();
+            Map<String, List<String>> serversByToolId = new LinkedHashMap<>();
             if (mcpTransports != null) {
                 for (String serverId : config.mcpServerIds()) {
                     McpServerBinding binding = mcpServers.get(serverId);
                     if (binding == null) continue;   // not ARA-managed — left to statelessToolRegistryFactory
                     Lease<McpClient> mcpLease = mcpTransports.pinOrCreate(serverId, binding::connector);
                     acquired.add(mcpLease);
-                    mcpTools.addAll(binding.toolsAdapter().apply(mcpLease.get()));
+                    for (AraTool tool : binding.toolsAdapter().apply(mcpLease.get())) {
+                        mcpTools.add(tool);
+                        serversByToolId.computeIfAbsent(tool.toolId(), id -> new ArrayList<>()).add(serverId);
+                    }
                 }
             }
 
             ToolRegistry baseRegistry = statelessToolRegistryFactory.apply(config);
-            ToolRegistry toolRegistry = mcpTools.isEmpty()
+            requireUnambiguousTools(config, serversByToolId, baseRegistry);
+            ToolRegistry allTools = mcpTools.isEmpty()
                     ? baseRegistry
                     : new CompositeToolRegistry(mcpTools, baseRegistry);
+            ToolRegistry toolRegistry = toolPolicies.apply(config, allTools);
 
             return new AgentWiring(config, llm, toolRegistry, List.copyOf(acquired), artifactSink, mediaStore);
         } catch (RuntimeException e) {

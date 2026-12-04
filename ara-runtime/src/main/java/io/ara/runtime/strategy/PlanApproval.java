@@ -70,7 +70,7 @@ final class PlanApproval {
      * @param timeout how long a person has; past it the task ends as failed rather than hanging
      */
     static Review review(PlanRun run, PlanTally tally, List<String> steps, ApprovalGate gate, Duration timeout) {
-        tally.record(ExecutionStep.toolCall(ACTION, planJson(steps), tally.iterations));
+        tally.record(ExecutionStep.toolCall(ACTION, planJson(steps), tally.iterations()));
 
         ApprovalRequest request = ApprovalRequest.of(
                 run.config().agentId().value(), ACTION, List.copyOf(steps), timeout,
@@ -86,12 +86,12 @@ final class PlanApproval {
         }
         return switch (decision) {
             case ApprovalDecision.Approved approved -> {
-                tally.record(ExecutionStep.observation("Plan approved.", tally.iterations));
+                tally.record(ExecutionStep.observation("Plan approved.", tally.iterations()));
                 yield new Review.Approved(steps);
             }
             case ApprovalDecision.Modified modified -> corrected(modified.newPayload(), tally);
             case ApprovalDecision.Rejected rejected -> {
-                tally.record(ExecutionStep.observation("Plan rejected: " + rejected.reason(), tally.iterations));
+                tally.record(ExecutionStep.observation("Plan rejected: " + rejected.reason(), tally.iterations()));
                 yield new Review.Stopped(tally.fail("The plan was rejected: " + rejected.reason()));
             }
         };
@@ -107,12 +107,12 @@ final class PlanApproval {
         };
         if (steps.isEmpty()) {
             tally.record(ExecutionStep.observation(
-                    "The corrected plan has no readable step.", tally.iterations));
+                    "The corrected plan has no readable step.", tally.iterations()));
             return new Review.Stopped(tally.fail("The approver sent back a plan with no readable step: "
                     + payload));
         }
         tally.record(ExecutionStep.observation(
-                "Plan approved with changes: " + planJson(steps), tally.iterations));
+                "Plan approved with changes: " + planJson(steps), tally.iterations()));
         return new Review.Approved(steps);
     }
 
