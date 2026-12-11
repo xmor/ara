@@ -114,6 +114,10 @@ time with the original input followed by the rejected answer and the rejection r
 which, from `JsonSchemaValidator`, names every failing path. Only output rejections are
 repaired; input/media rejections and failures of the agent itself are returned as they
 are. Tokens, cost, iterations and steps of every attempt add up in the final response.
+A repair attempt that returns the answer it was asked to repair (blanks aside) ends the
+loop at once, with the validator's reason and a note that the attempt repeated itself: a
+model at temperature 0 reading the same input answers the same way every time, so the
+attempts left could only repeat it again, each one paying for the whole conversation.
 - **`RegexValidator`** — `matching(regex)` requires the pattern; `notMatching(regex)`
   forbids it. Optional `description` overload for a clearer rejection message than the
   raw regex. **Does not null-guard its input** — unlike every other processor in this

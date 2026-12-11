@@ -83,6 +83,13 @@ final class ContractEnforcer {
                     transformedTask.input(), response.content(), processedOutput.rejectionReason())));
             total = accumulate(total, retry, start);
             if (!retry.isSuccess()) return total;
+            if (sameAnswer(response.content(), retry.content())) {
+                log.debug("Agent [{}] task [{}]: repair attempt {} returned the answer already rejected, "
+                        + "no further attempt", inner.agentId().value(), task.taskId(), attempt);
+                return outputViolation(task, inner, total, start, processedOutput.rejectionReason()
+                        + " (repair stopped: attempt " + attempt + " returned the same answer)",
+                        processedOutput.issues());
+            }
             response = retry;
             processedOutput = runChain(
                     response.content(), contract.outputProcessors(), OutputProcessor::process);
@@ -93,6 +100,22 @@ final class ContractEnforcer {
         }
 
         return total.withContent(processedOutput.value());
+    }
+
+    /**
+     * Whether a repair attempt returned the answer it was asked to repair, surrounding blanks
+     * aside. Then the loop stops: the output chain would reject it for the same reason, and the
+     * next attempt would see the same request. A model at temperature 0, reading the same input,
+     * gives the same answer every time (observed: five identical repairs of a misread document,
+     * each one paying for the whole conversation again).
+     *
+     * <p>The trade-off: a model that samples could still answer differently on a later attempt,
+     * and that chance is given up. It was judged small next to the cost it saves, since a model
+     * that repeats itself after being told why it was wrong has nothing new to work from. Only
+     * an exact repeat stops the loop: an answer that changed in any way gets the attempts left.
+     */
+    static boolean sameAnswer(String rejected, String retried) {
+        return rejected != null && retried != null && rejected.strip().equals(retried.strip());
     }
 
     /**

@@ -102,7 +102,7 @@ class ContractRepairTest {
 
     @Test
     void usage_accumulatesAcrossAttempts() {
-        ScriptedAgent inner = new ScriptedAgent("{}", "{}", "{\"total\":1}");
+        ScriptedAgent inner = new ScriptedAgent("{}", "{\"total\":\"a\"}", "{\"total\":1}");
 
         AgentResponse r = new ContractEnforcingAgent(inner, schemaContract(3)).execute(AgentTask.of("x"));
 
@@ -122,6 +122,30 @@ class ContractRepairTest {
         assertFalse(r.isSuccess());
         assertEquals(2 * ScriptedAgent.IN_TOKENS, r.inputTokens());
         assertEquals(2 * ScriptedAgent.OUT_TOKENS, r.outputTokens());
+    }
+
+    @Test
+    void aRepairThatRepeatsTheRejectedAnswer_stopsTheLoop() {
+        ScriptedAgent inner = new ScriptedAgent("{\"total\":\"ten\"}", " {\"total\":\"ten\"}\n", "{\"total\":10}");
+
+        AgentResponse r = new ContractEnforcingAgent(inner, schemaContract(5)).execute(AgentTask.of("x"));
+
+        assertFalse(r.isSuccess());
+        assertEquals(2, inner.inputs.size(), "the repeat is the last attempt, not one of five");
+        assertTrue(r.failureReason().contains("$.total"), "still the validator's reason: " + r.failureReason());
+        assertTrue(r.failureReason().contains("returned the same answer"), r.failureReason());
+        assertEquals(2 * ScriptedAgent.IN_TOKENS, r.inputTokens(), "both attempts are billed");
+        assertEquals(AgentState.FAILED, r.finalState());
+    }
+
+    @Test
+    void aRepairThatChangesTheAnswer_getsTheAttemptsLeft() {
+        ScriptedAgent inner = new ScriptedAgent("{\"total\":\"ten\"}", "{\"total\":\"10\"}", "{\"total\":10}");
+
+        AgentResponse r = new ContractEnforcingAgent(inner, schemaContract(5)).execute(AgentTask.of("x"));
+
+        assertTrue(r.isSuccess(), r.failureReason());
+        assertEquals(3, inner.inputs.size());
     }
 
     @Test
