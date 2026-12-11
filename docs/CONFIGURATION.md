@@ -62,6 +62,16 @@ the shorthand) carries the per-model settings:
 | `reasoningEffort` | `null` | `NONE` / `LOW` / `MEDIUM` / `HIGH`, sent as `reasoning_effort` (`NONE` turns the reasoning off on a model that reasons by default; LM Studio with Qwen3-32B honoured it, 3 s against 36 s) (OpenAI adapter only; other adapters reject it). **Limit:** a compatible server may accept it and ignore it, and nothing in the response says so — LM Studio with gpt-oss-20b did. For gpt-oss the model's own dial is a line `Reasoning: low\|medium\|high` in the system prompt, which this option does not set |
 | `thinkingBudgetTokens` | `null` | Cap on tokens spent thinking (Anthropic adapter only; other adapters reject it) |
 | `returnReasoning` | `null` | Record the model's reasoning as `REASONING` steps where the provider returns it. Off unless `true`; the gateway sends it only with `?reasoning=true` |
+| `requestParameters` | `null` | Extra fields added to the body of every request this model receives, for what its endpoint takes beyond the provider's API. Example: on vLLM, `{"chat_template_kwargs": {"reasoning_effort": "low"}}` picks a Qwen 3.8 reasoning level, and `{"chat_template_kwargs": {"enable_thinking": false}}` turns its reasoning off; the standard `reasoning_effort` field does not reach the chat template there. Merged key by key (nested objects included) over the client's own `customParameters`, winning where both set a key. OpenAI adapter only; other adapters reject it. Values must be JSON (strings, numbers, booleans, `null`, maps, lists) |
+
+**Each profile speaks for its own model.** With `FAILOVER` or `ROUND_ROBIN`, a fallback receives
+the `temperature`, `topP`, reasoning options and `requestParameters` of *its own* profile, never the
+primary's: a fallback that sets none receives none. Options written for one model would otherwise
+reach another, which may reject them (and a rejected request stops the failover chain), ignore them,
+or read them differently. A value set on the call context for one call (`withReasoningEffort`,
+`withTemperature`) still wins. `nativeJsonSchema` is the exception: it also decides whether the
+schema goes into the system prompt, which is built once for the whole chain, so the primary's value
+applies to every model.
 
 ## Execution — how tasks run
 

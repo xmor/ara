@@ -50,6 +50,8 @@ class AgentSpecDocumentTest {
                 .costBudget(Budget.limited(Money.of("5", "USD")))
                 .reasoningEffort(io.ara.core.llm.ReasoningEffort.MEDIUM).thinkingBudgetTokens(4096)
                 .returnReasoning(true)
+                .requestParameters(Map.of("chat_template_kwargs", Map.of("reasoning_effort", "low", "enable_thinking", true),
+                        "n", 2, "stop", List.of("END"), "tag", "x"))
                 .build();
         AgentConfig config = AgentConfig.defaults()
                 .agentId(AgentId.of("triage-1")).agentType("support-triage").name("Triage")
@@ -259,6 +261,29 @@ class AgentSpecDocumentTest {
                 {"schemaVersion":1,"agent":{"type":"a"},"llm":{"primary":{"reasoning":{"thinkingBudgetTokens":"lots"}}}}""")).path());
         assertEquals("llm.primary.reasoning.depth", rejected(json("""
                 {"schemaVersion":1,"agent":{"type":"a"},"llm":{"primary":{"reasoning":{"depth":3}}}}""")).path());
+    }
+
+    // ── extra request parameters ─────────────────────────────────────────────────────────
+
+    @Test
+    void theExport_writesRequestParametersOnlyWhenSet_andTheyComeBackAsTheyWere() throws Exception {
+        JsonNode plain = AgentSpecDocument.encode(AgentSpec.root(AgentConfig.defaults().agentType("a")
+                .primaryLlm(LlmProfile.of("m")).build()));
+        Map<String, Object> qwenOff = Map.of("chat_template_kwargs", Map.of("enable_thinking", false));
+        JsonNode withThem = AgentSpecDocument.encode(AgentSpec.root(AgentConfig.defaults().agentType("a")
+                .primaryLlm(LlmProfile.builder().transportId("m").requestParameters(qwenOff).build()).build()));
+
+        assertTrue(plain.path("llm").path("primary").path("requestParameters").isMissingNode(),
+                "an agent that never set them exports exactly what it did before");
+        assertFalse(withThem.path("llm").path("primary").path("requestParameters")
+                .path("chat_template_kwargs").path("enable_thinking").asBoolean(true));
+        assertEquals(qwenOff, AgentSpecDocument.decode(withThem).config().requestParameters());
+    }
+
+    @Test
+    void decode_requestParametersThatAreNotAnObject_areReportedWithTheirPath() throws Exception {
+        assertEquals("llm.primary.requestParameters", rejected(json("""
+                {"schemaVersion":1,"agent":{"type":"a"},"llm":{"primary":{"requestParameters":["x"]}}}""")).path());
     }
 
     // ── defaults ───────────────────────────────────────────────────────────────────────

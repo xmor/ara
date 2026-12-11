@@ -7,6 +7,7 @@ import io.ara.core.tool.AraTool;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Dynamic per-call parameters for the LLM model.
@@ -139,6 +140,13 @@ public final class LlmCallContext {
     private final Boolean         returnReasoning;        // nullable
 
     /**
+     * Extra fields for the request body, from the calling agent's profile: see {@link
+     * LlmProfile.Builder#requestParameters}. {@code null} unless the profile set some; deeply
+     * unmodifiable, so sharing the reference between copies is safe.
+     */
+    private final Map<String, Object> requestParameters;  // nullable
+
+    /**
      * Whether the reply to this call has to be a call to one of {@link #resolvedTools()}, never
      * text. The caller sets it when its own protocol has no place for a text reply: a step of
      * {@code plan_execute} acts through tools and ends with {@code close_step}.
@@ -186,6 +194,7 @@ public final class LlmCallContext {
         this.reasoningEffort     = source.reasoningEffort;
         this.thinkingBudgetTokens = source.thinkingBudgetTokens;
         this.returnReasoning     = source.returnReasoning;
+        this.requestParameters   = source.requestParameters;
         this.requireToolCall     = source.requireToolCall;
     }
 
@@ -212,6 +221,7 @@ public final class LlmCallContext {
         this.reasoningEffort     = b.reasoningEffort;
         this.thinkingBudgetTokens = b.thinkingBudgetTokens;
         this.returnReasoning     = b.returnReasoning;
+        this.requestParameters   = RequestParameters.immutableOrNull(b.requestParameters);
         this.requireToolCall     = b.requireToolCall;
     }
 
@@ -232,6 +242,7 @@ public final class LlmCallContext {
                 .reasoningEffort(config.reasoningEffort())
                 .thinkingBudgetTokens(config.thinkingBudgetTokens())
                 .returnReasoning(config.returnReasoning())
+                .requestParameters(config.requestParameters())
                 .build();
     }
 
@@ -322,6 +333,10 @@ public final class LlmCallContext {
     public Integer         thinkingBudgetTokens() { return thinkingBudgetTokens; }
     public Boolean         returnReasoning()      { return returnReasoning; }
 
+    /** The extra request-body fields of the profile, or {@code null} when it set none. */
+    public Map<String, Object> requestParameters() { return requestParameters; }
+    public boolean hasRequestParameters()     { return requestParameters != null; }
+
     /** Whether the reply must be a tool call — see the field javadoc. */
     public boolean         requireToolCall()      { return requireToolCall; }
 
@@ -379,7 +394,12 @@ public final class LlmCallContext {
         return toBuilder().completionSink(sink).build();
     }
 
-    private Builder toBuilder() {
+    /**
+     * A builder pre-filled with every field of this context, so a copy that changes some of them
+     * keeps the rest. Public for the decorators that rewrite part of a call on its way to one
+     * model, such as binding a fallback to its own profile.
+     */
+    public Builder toBuilder() {
         Builder b = new Builder();
         b.agentId             = this.agentId;
         b.agentType           = this.agentType;
@@ -403,6 +423,7 @@ public final class LlmCallContext {
         b.reasoningEffort     = this.reasoningEffort;
         b.thinkingBudgetTokens = this.thinkingBudgetTokens;
         b.returnReasoning     = this.returnReasoning;
+        b.requestParameters   = this.requestParameters;
         b.requireToolCall     = this.requireToolCall;
         return b;
     }
@@ -430,6 +451,7 @@ public final class LlmCallContext {
         private ReasoningEffort reasoningEffort;
         private Integer         thinkingBudgetTokens;
         private Boolean         returnReasoning;
+        private Map<String, Object> requestParameters;
         private boolean         requireToolCall;
 
         public Builder agentId(String v)             { this.agentId = v;             return this; }
@@ -454,6 +476,7 @@ public final class LlmCallContext {
         public Builder reasoningEffort(ReasoningEffort v)    { this.reasoningEffort = v;     return this; }
         public Builder thinkingBudgetTokens(Integer v)       { this.thinkingBudgetTokens = v; return this; }
         public Builder returnReasoning(Boolean v)            { this.returnReasoning = v;     return this; }
+        public Builder requestParameters(Map<String, Object> v) { this.requestParameters = v; return this; }
         public Builder requireToolCall(boolean v)            { this.requireToolCall = v;     return this; }
 
         public LlmCallContext build() { return new LlmCallContext(this); }

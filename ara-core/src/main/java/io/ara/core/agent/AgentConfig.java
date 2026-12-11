@@ -71,6 +71,7 @@ public record AgentConfig(
     public io.ara.core.llm.ReasoningEffort reasoningEffort()  { return llm.primary().reasoningEffort(); }
     public Integer thinkingBudgetTokens()                      { return llm.primary().thinkingBudgetTokens(); }
     public Boolean returnReasoning()                           { return llm.primary().returnReasoning(); }
+    public java.util.Map<String, Object> requestParameters()  { return llm.primary().requestParameters(); }
     public boolean logLlmIo()        { return llm.logIo(); }
     public int     logLlmIoMaxChars(){ return llm.logIoMaxChars(); }
     public Money   costInputPer1kTokens()  { return llm.primary().costInputPer1kTokens(); }

@@ -3,6 +3,7 @@ package io.ara.core.llm;
 import io.ara.core.common.Budget;
 import io.ara.core.common.Money;
 
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -26,6 +27,15 @@ import java.util.Objects;
  *       budget is {@link Budget.Limited}, its cap must share {@link #costCurrency()} —
  *       enforced at construction.</li>
  * </ul>
+ *
+ * <p><b>Each profile speaks for its own model.</b> The parameters of axis B, the reasoning
+ * options and {@link #requestParameters()} apply to the transport of the profile that sets them,
+ * never to another: the runtime binds every fallback client to its own profile, so the primary's
+ * options (which the call context carries by default) are swapped for the fallback's own on the
+ * way to it. A fallback that set nothing therefore receives nothing, rather than options written
+ * for a different model, which it may reject, ignore, or apply with a different meaning.
+ * {@link #nativeJsonSchema()} is the exception: it also decides how the system prompt is built,
+ * which happens once for the whole chain, so the primary's value holds for every model.
  *
  * <p>{@link #pinnedTransportVersion()} (ADR-039 §4) is an opt-in escape hatch from the
  * default follow-latest-at-pin-time behavior: {@code null} (the default) means "use
@@ -54,9 +64,11 @@ public record LlmProfile(
         Long         pinnedTransportVersion,
         ReasoningEffort reasoningEffort,
         Integer      thinkingBudgetTokens,
-        Boolean      returnReasoning
+        Boolean      returnReasoning,
+        Map<String, Object> requestParameters
 ) {
     public LlmProfile {
+        requestParameters = RequestParameters.immutableOrNull(requestParameters);
         Objects.requireNonNull(transportId, "transportId must not be null");
         if (temperature != null && (temperature < 0.0 || temperature > 2.0))
             throw new IllegalArgumentException("temperature must be in [0.0, 2.0]");
@@ -83,6 +95,20 @@ public record LlmProfile(
     }
 
     /**
+     * The shape before {@link #requestParameters()}, kept so every existing direct {@code new
+     * LlmProfile(...)} keeps compiling, with no extra request parameters.
+     */
+    public LlmProfile(String transportId, LlmTransport inlineTransport, Double temperature, Double topP,
+                      Integer maxTokens, Budget costBudget, String costCurrency, boolean streamingEnabled,
+                      boolean nativeJsonSchema, Money costInputPer1kTokens, Money costOutputPer1kTokens,
+                      Long pinnedTransportVersion, ReasoningEffort reasoningEffort,
+                      Integer thinkingBudgetTokens, Boolean returnReasoning) {
+        this(transportId, inlineTransport, temperature, topP, maxTokens, costBudget, costCurrency,
+                streamingEnabled, nativeJsonSchema, costInputPer1kTokens, costOutputPer1kTokens,
+                pinnedTransportVersion, reasoningEffort, thinkingBudgetTokens, returnReasoning, null);
+    }
+
+    /**
      * The shape before the reasoning options, kept so every existing direct {@code new LlmProfile(...)}
      * keeps compiling, with the three options unset ({@code null}: "do not mention reasoning to the
      * provider").
@@ -93,7 +119,7 @@ public record LlmProfile(
                       Long pinnedTransportVersion) {
         this(transportId, inlineTransport, temperature, topP, maxTokens, costBudget, costCurrency,
                 streamingEnabled, nativeJsonSchema, costInputPer1kTokens, costOutputPer1kTokens,
-                pinnedTransportVersion, null, null, null);
+                pinnedTransportVersion, null, null, null, null);
     }
 
     /**
@@ -122,6 +148,7 @@ public record LlmProfile(
         b.reasoningEffort = reasoningEffort;
         b.thinkingBudgetTokens = thinkingBudgetTokens;
         b.returnReasoning = returnReasoning;
+        b.requestParameters = requestParameters;
         return b;
     }
 
@@ -156,6 +183,7 @@ public record LlmProfile(
         private ReasoningEffort reasoningEffort     = null;
         private Integer      thinkingBudgetTokens    = null;
         private Boolean      returnReasoning         = null;
+        private Map<String, Object> requestParameters = null;
 
         private Builder() {}
 
@@ -225,6 +253,21 @@ public record LlmProfile(
          */
         public Builder returnReasoning(Boolean v)         { this.returnReasoning = v;          return this; }
 
+        /**
+         * Extra fields for the JSON body of every request this profile's model receives, for what an
+         * endpoint takes beyond the provider's API: on a vLLM server, {@code {"chat_template_kwargs":
+         * {"reasoning_effort": "low"}}} picks a Qwen reasoning level, which the standard {@code
+         * reasoning_effort} field does not reach there.
+         *
+         * <p>Written for one model, since what these fields mean is up to its server: a fallback
+         * never receives them (see the class javadoc). They are merged key by key over the
+         * client's own extra parameters, nested objects included, and win where both set a key.
+         * Applied only by providers whose requests take extra fields (OpenAI-compatible); the
+         * others reject the call. {@code null} or empty (the default) sends nothing extra. Values
+         * must be JSON: strings, numbers, booleans, {@code null}, maps with string keys and lists.
+         */
+        public Builder requestParameters(Map<String, Object> v) { this.requestParameters = v;  return this; }
+
         public LlmProfile build() {
             LlmTransport inline = (baseUrl != null && !baseUrl.isBlank() && modelName != null && !modelName.isBlank())
                     ? new LlmTransport(baseUrl, apiKey, modelName)
@@ -233,7 +276,7 @@ public record LlmProfile(
                     maxTokens, costBudget, costCurrency,
                     streamingEnabled, nativeJsonSchema,
                     costInputPer1kTokens, costOutputPer1kTokens, pinnedTransportVersion,
-                    reasoningEffort, thinkingBudgetTokens, returnReasoning);
+                    reasoningEffort, thinkingBudgetTokens, returnReasoning, requestParameters);
         }
     }
 }

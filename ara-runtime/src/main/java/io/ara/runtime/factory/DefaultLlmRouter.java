@@ -9,6 +9,7 @@ import io.ara.core.llm.LlmClientFactory;
 import io.ara.core.llm.LlmRouter;
 import io.ara.core.telemetry.AraTelemetry;
 import io.ara.runtime.llm.LoggingLlmClient;
+import io.ara.runtime.llm.ProfileBoundLlmClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -116,9 +117,10 @@ public final class DefaultLlmRouter implements LlmRouter {
         LlmClient client = switch (policy) {
 
             case FAILOVER -> {
-                List<LlmClient> ordered = all.stream()
-                        .map(p -> resolve(p, config))
-                        .toList();
+                // Each fallback is bound to its own profile, so it never receives options written
+                // for the primary: see ProfileBoundLlmClient.
+                List<LlmClient> ordered = ProfileBoundLlmClient.bindToProfiles(
+                        all.stream().map(p -> resolve(p, config)).toList(), all);
                 yield ordered.size() == 1
                         ? ordered.get(0)
                         : new FailoverLlmClient(ordered, telemetry);
@@ -127,7 +129,8 @@ public final class DefaultLlmRouter implements LlmRouter {
             case ROUND_ROBIN -> {
                 // floorMod keeps idx non-negative even after the AtomicInteger wraps at 2^31
                 int idx = Math.floorMod(roundRobinIndex.getAndIncrement(), all.size());
-                yield resolve(all.get(idx), config);
+                LlmClient picked = resolve(all.get(idx), config);
+                yield idx == 0 ? picked : ProfileBoundLlmClient.bind(picked, config.primary(), all.get(idx));
             }
 
             default -> resolve(config.primary(), config);

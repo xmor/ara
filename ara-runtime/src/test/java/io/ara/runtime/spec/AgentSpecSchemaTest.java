@@ -209,6 +209,7 @@ class AgentSpecSchemaTest {
                 .costBudget(Budget.limited(Money.of("1", "USD")))
                 .costInputPer1kTokens(Money.of("0.001", "USD")).costOutputPer1kTokens(Money.of("0.002", "USD"))
                 .reasoningEffort(io.ara.core.llm.ReasoningEffort.LOW).thinkingBudgetTokens(256).returnReasoning(false)
+                .requestParameters(Map.of("chat_template_kwargs", Map.of("enable_thinking", false)))
                 .build();
         corpus.add(AgentSpec.root(AgentConfig.defaults().agentType("a").fallbackLlms(List.of(richFallback)).build()));
         return corpus;
@@ -219,8 +220,9 @@ class AgentSpecSchemaTest {
             node.properties().forEach(entry -> {
                 String child = path.isEmpty() ? entry.getKey() : path + "." + entry.getKey();
                 out.add(child);
-                // The keys under a custom strategy's params are the user's, not the format's.
-                if (!child.equals("execution.strategy.params")) {
+                // The keys under a custom strategy's params, and under a profile's extra request
+                // fields, are the user's, not the format's.
+                if (!child.equals("execution.strategy.params") && !child.endsWith(".requestParameters")) {
                     collectDocumentPaths(entry.getValue(), child, out);
                 }
             });

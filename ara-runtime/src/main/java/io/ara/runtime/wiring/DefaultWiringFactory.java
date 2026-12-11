@@ -18,6 +18,7 @@ import io.ara.runtime.factory.CircuitStateRegistry;
 import io.ara.runtime.factory.FailoverLlmClient;
 import io.ara.runtime.llm.LoggingLlmClient;
 import io.ara.runtime.llm.MediaResolvingLlmClient;
+import io.ara.runtime.llm.ProfileBoundLlmClient;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -255,6 +256,9 @@ public final class DefaultWiringFactory implements WiringFactory {
                 resolvedClients.add(leased.lease().get());
                 transportIds.add(leased.transportId());
             }
+            // Each fallback is bound to its own profile, so it never receives the options the
+            // call context carries for the primary: see ProfileBoundLlmClient.
+            resolvedClients = ProfileBoundLlmClient.bindToProfiles(resolvedClients, profilesToLease);
 
             LlmClient llm = switch (policy) {
                 // Every candidate gets a circuit breaker over the health shared for its endpoint,

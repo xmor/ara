@@ -49,7 +49,7 @@ class AgentSpecDocumentCoverageTest {
             Map.entry(LlmProfile.class, List.of("transportId", "inlineTransport", "temperature", "topP",
                     "maxTokens", "costBudget", "costCurrency", "streamingEnabled", "nativeJsonSchema",
                     "costInputPer1kTokens", "costOutputPer1kTokens", "pinnedTransportVersion",
-                    "reasoningEffort", "thinkingBudgetTokens", "returnReasoning")),
+                    "reasoningEffort", "thinkingBudgetTokens", "returnReasoning", "requestParameters")),
             Map.entry(ExecutionConfig.class, List.of("plannerStrategy", "strategyConfig", "enabledTools",
                     "mcpServerIds", "maxIterations", "executionTimeout", "maxTokensPerStep",
                     "humanApprovalRequired", "knowledgeBaseId", "sessionBusyPolicy", "retrieverId",

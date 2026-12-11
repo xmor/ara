@@ -14,7 +14,9 @@ import io.ara.core.llm.ReasoningEffort;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static io.ara.runtime.spec.DocumentFields.guard;
 import static io.ara.runtime.spec.DocumentFields.put;
@@ -80,6 +82,7 @@ final class LlmDocument {
         set(profile::costOutputPer1kTokens, price(fields, "costOutputPer1k", currency));
         set(profile::costBudget, decodeBudget(fields));
         decodeReasoning(fields.optionalObject("reasoning"), profile);
+        decodeRequestParameters(fields, profile);
         fields.finish();
         return guard(fields.path(), profile::build);
     }
@@ -93,6 +96,42 @@ final class LlmDocument {
         set(profile::thinkingBudgetTokens, reasoning.integer("thinkingBudgetTokens"));
         set(profile::returnReasoning, reasoning.bool("returnReasoning"));
         reasoning.finish();
+    }
+
+    /**
+     * The optional {@code requestParameters} object of a profile: free-form JSON, sent as it is to
+     * the model's endpoint, so it is converted node by node rather than through a typed reader.
+     */
+    private static void decodeRequestParameters(DocumentFields fields, LlmProfile.Builder profile) {
+        JsonNode raw = fields.raw("requestParameters");
+        if (raw == null || raw.isNull()) {
+            return;
+        }
+        if (!raw.isObject()) {
+            throw new AgentSpecDocumentException(fields.at("requestParameters"),
+                    "expected an object of extra request fields, got " + raw.getNodeType());
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> parameters = (Map<String, Object>) toJava(raw);
+        profile.requestParameters(parameters);   // a blank key is reported by the profile's build
+    }
+
+    /** A JSON node as plain Java values: maps, lists, strings, numbers, booleans and {@code null}. */
+    private static Object toJava(JsonNode node) {
+        if (node.isObject()) {
+            Map<String, Object> object = new LinkedHashMap<>();
+            node.fields().forEachRemaining(entry -> object.put(entry.getKey(), toJava(entry.getValue())));
+            return object;
+        }
+        if (node.isArray()) {
+            List<Object> array = new ArrayList<>();
+            node.forEach(element -> array.add(toJava(element)));
+            return array;
+        }
+        if (node.isNull()) return null;
+        if (node.isBoolean()) return node.booleanValue();
+        if (node.isNumber()) return node.numberValue();
+        return node.asText();
     }
 
     private static Money price(DocumentFields fields, String field, String currency) {
@@ -170,6 +209,9 @@ final class LlmDocument {
         out.set("costOutputPer1k", encodeMoney(profile.costOutputPer1kTokens()));
         out.set("budget", encodeBudget(profile.costBudget()));
         encodeReasoning(profile, out);
+        if (profile.requestParameters() != null) {
+            out.set("requestParameters", toJson(profile.requestParameters()));
+        }
         return out;
     }
 
@@ -186,6 +228,31 @@ final class LlmDocument {
         if (profile.reasoningEffort() != null) reasoning.put("effort", profile.reasoningEffort().name());
         if (profile.thinkingBudgetTokens() != null) reasoning.put("thinkingBudgetTokens", profile.thinkingBudgetTokens());
         if (profile.returnReasoning() != null) reasoning.put("returnReasoning", profile.returnReasoning());
+    }
+
+    /** The inverse of {@link #toJava}; the profile has already checked that every value is JSON. */
+    private static JsonNode toJson(Object value) {
+        JsonNodeFactory json = JsonNodeFactory.instance;
+        return switch (value) {
+            case null -> json.nullNode();
+            case Map<?, ?> map -> {
+                ObjectNode object = json.objectNode();
+                map.forEach((key, element) -> object.set(String.valueOf(key), toJson(element)));
+                yield object;
+            }
+            case List<?> list -> {
+                ArrayNode array = json.arrayNode();
+                list.forEach(element -> array.add(toJson(element)));
+                yield array;
+            }
+            case Boolean b -> json.booleanNode(b);
+            case Integer i -> json.numberNode(i);
+            case Long l -> json.numberNode(l);
+            case BigDecimal d -> json.numberNode(d);
+            case java.math.BigInteger i -> json.numberNode(i);
+            case Number n -> json.numberNode(n.doubleValue());
+            default -> json.textNode(value.toString());
+        };
     }
 
     private static JsonNode encodeBudget(Budget budget) {

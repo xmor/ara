@@ -128,8 +128,8 @@ public abstract class AbstractLangChain4jLlmClient implements LlmClient {
         CallParameterUtils.applyTo(reqBuilder, context);
         applyResponseFormat(reqBuilder, context);
         applyTools(reqBuilder, context);
-        return context != null && context.hasReasoningOptions()
-                ? withReasoningParameters(reqBuilder, context)
+        return context != null && (context.hasReasoningOptions() || context.hasRequestParameters())
+                ? withProviderParameters(reqBuilder, context)
                 : reqBuilder;
     }
 
@@ -186,7 +186,8 @@ public abstract class AbstractLangChain4jLlmClient implements LlmClient {
     }
 
     /**
-     * Adds the provider-specific parameters that carry the agent's reasoning options.
+     * Adds the provider-specific parameters that carry the agent's reasoning options and extra
+     * request fields.
      *
      * <p>They travel with the call because a client is shared by every agent that uses a transport
      * while the options belong to one agent. The provider's own parameter type goes <em>under</em> the
@@ -194,12 +195,32 @@ public abstract class AbstractLangChain4jLlmClient implements LlmClient {
      * already set survives. Not reached at all when the agent set no option, which is what keeps a
      * request byte-for-byte what it was before these options existed.
      */
-    private ChatRequest.Builder withReasoningParameters(ChatRequest.Builder generic, LlmCallContext context) {
-        ChatRequestParameters providerParameters = reasoningParameters(context);
+    private ChatRequest.Builder withProviderParameters(ChatRequest.Builder generic, LlmCallContext context) {
+        ChatRequestParameters providerParameters = providerParameters(context);
         ChatRequest built = generic.build();
         return ChatRequest.builder()
                 .messages(built.messages())
                 .parameters(providerParameters.overrideWith(built.parameters()));
+    }
+
+    /**
+     * The provider's own request parameters for {@code context}'s reasoning options and extra
+     * request fields. Called only when at least one is set.
+     *
+     * <p>The default rejects extra request fields, which only a provider whose requests take
+     * arbitrary body fields can send (OpenAI-compatible endpoints override this), and otherwise
+     * defers to {@link #reasoningParameters}. Rejected rather than dropped for the reason given
+     * there: an agent would run with a request other than the one it declared, and nothing would
+     * say so.
+     */
+    protected ChatRequestParameters providerParameters(LlmCallContext context) {
+        if (context.hasRequestParameters()) {
+            throw LlmException.invalidRequest(providerId(), "Extra request parameters "
+                    + context.requestParameters().keySet() + " cannot be applied by " + providerId()
+                    + ": its requests take no fields beyond its own API. Remove requestParameters from the "
+                    + "profile of this model.");
+        }
+        return reasoningParameters(context);
     }
 
     /**

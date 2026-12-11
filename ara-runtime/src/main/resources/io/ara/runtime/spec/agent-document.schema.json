@@ -151,6 +151,10 @@
             "returnReasoning": { "type": "boolean", "description": "Record the model's reasoning as steps, where the provider returns it. Off unless true." }
           }
         },
+        "requestParameters": {
+          "type": "object",
+          "description": "Extra fields added to the body of every request this model receives, for what its endpoint takes beyond the provider's API (e.g. {\"chat_template_kwargs\": {\"reasoning_effort\": \"low\"}} on vLLM). Merged key by key over the client's own extra parameters, winning where both set a key. Never sent to another model of the chain. OpenAI-compatible endpoints only; other providers reject the call."
+        },
         "budget": {
           "description": "\"unlimited\" or a spend cap.",
           "oneOf": [

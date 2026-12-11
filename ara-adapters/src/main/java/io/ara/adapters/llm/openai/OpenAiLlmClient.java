@@ -376,7 +376,7 @@ public class OpenAiLlmClient extends AbstractLangChain4jLlmClient {
      * server sends it, and the agent's {@code returnReasoning} decides whether a run records it.
      */
     @Override
-    protected ChatRequestParameters reasoningParameters(LlmCallContext context) {
+    protected OpenAiChatRequestParameters reasoningParameters(LlmCallContext context) {
         if (context.thinkingBudgetTokens() != null) {
             throw unsupportedReasoningOption("thinkingBudgetTokens",
                     "OpenAI sets how hard a model reasons with reasoningEffort, not with a token budget");
@@ -386,6 +386,47 @@ public class OpenAiLlmClient extends AbstractLangChain4jLlmClient {
             parameters.reasoningEffort(context.reasoningEffort().wireValue());
         }
         return parameters.build();
+    }
+
+    /**
+     * The reasoning options plus the profile's extra request fields, merged over this client's own
+     * {@link Builder#customParameters}.
+     *
+     * <p><b>Why the merge is done here.</b> langchain4j does not merge: a request that carries
+     * custom parameters of its own <em>replaces</em> the client's whole map. Passing the profile's
+     * fields as they are would therefore silently drop what the deployment set on the client (an
+     * {@code enable_thinking: false}, a gateway's routing field), on exactly the calls that also
+     * set something. The merge is deep because the fields that need it are nested: a client's
+     * {@code chat_template_kwargs.enable_thinking} and a profile's {@code
+     * chat_template_kwargs.reasoning_effort} must both reach the server.
+     */
+    @Override
+    protected ChatRequestParameters providerParameters(LlmCallContext context) {
+        OpenAiChatRequestParameters reasoning = reasoningParameters(context);
+        if (!context.hasRequestParameters()) {
+            return reasoning;
+        }
+        return OpenAiChatRequestParameters.builder()
+                .reasoningEffort(reasoning.reasoningEffort())
+                .customParameters(mergedOver(customParameters, context.requestParameters()))
+                .build();
+    }
+
+    /**
+     * {@code base} with {@code overrides} laid over it: where both hold an object under a key, the
+     * two are merged the same way; otherwise the override's value wins. Neither argument is changed.
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> mergedOver(Map<String, Object> base, Map<String, Object> overrides) {
+        Map<String, Object> merged = new java.util.LinkedHashMap<>(base);
+        overrides.forEach((key, value) -> {
+            if (merged.get(key) instanceof Map<?, ?> baseObject && value instanceof Map<?, ?> overrideObject) {
+                merged.put(key, mergedOver((Map<String, Object>) baseObject, (Map<String, Object>) overrideObject));
+            } else {
+                merged.put(key, value);
+            }
+        });
+        return merged;
     }
 
     @Override
