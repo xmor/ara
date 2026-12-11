@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -25,10 +27,30 @@ class AgentTaskMediaTest {
     }
 
     @Test
+    void media_only_task_with_prompt_vars_is_valid() {
+        AgentTask task = AgentTask.of("", List.of(PDF), Map.of("user", "mario"));
+        assertEquals("", task.input());
+        assertEquals(List.of(PDF), task.media());
+        assertEquals(Map.of("user", "mario"), task.runContext().promptVars());
+        assertNull(task.tokenCallback());
+    }
+
+    @Test
+    void media_only_streaming_task_is_valid() {
+        Consumer<String> onToken = token -> { };
+        AgentTask task = AgentTask.ofStreaming("", List.of(PDF), onToken);
+        assertEquals("", task.input());
+        assertEquals(List.of(PDF), task.media());
+        assertSame(onToken, task.tokenCallback());
+    }
+
+    @Test
     void blank_input_without_media_still_fails() {
         assertThrows(IllegalArgumentException.class, () -> AgentTask.of(""));
         assertThrows(IllegalArgumentException.class, () -> AgentTask.of("", List.of()));
         assertThrows(IllegalArgumentException.class, () -> AgentTask.of("   ", List.of()));
+        assertThrows(IllegalArgumentException.class, () -> AgentTask.of("", List.of(), Map.of()));
+        assertThrows(IllegalArgumentException.class, () -> AgentTask.ofStreaming("", List.of(), token -> { }));
     }
 
     @Test

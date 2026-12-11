@@ -147,10 +147,26 @@ public record AgentTask(
 
     /** Creates a task whose {@link RunContext} carries {@code promptVars} and no opaque values. */
     public static AgentTask of(String input, Map<String, String> promptVars) {
+        return of(input, List.of(), promptVars);
+    }
+
+    /**
+     * Creates a task carrying media and {@code promptVars} together. {@code input} may be
+     * blank when {@code media} is not empty.
+     *
+     * <p>Media has to go in at construction, not through {@link #withMedia} afterwards: the
+     * compact constructor checks "blank input needs media" on every instance, so a factory
+     * without media rejects a media-only task before any wither can attach the document.
+     * Without this overload a caller with prompt variables had to invent words for the
+     * user (a fixed "analyse the attachment" that the model then reads as the request), or
+     * create the task with placeholder text and blank it with {@link #withInput}. A builder
+     * was considered and discarded: one more API surface for two missing combinations.
+     */
+    public static AgentTask of(String input, List<MediaRef> media, Map<String, String> promptVars) {
         return new AgentTask(
                 UUID.randomUUID().toString(),
                 input,
-                List.of(),
+                media,
                 new RunContext(promptVars, Map.of(), RunState.noop()),
                 null,
                 "system",
@@ -185,11 +201,21 @@ public record AgentTask(
     }
 
     public static AgentTask ofStreaming(String input, Consumer<String> tokenCallback) {
+        return ofStreaming(input, List.of(), tokenCallback);
+    }
+
+    /**
+     * Creates a streaming task carrying media. {@code input} may be blank when {@code media}
+     * is not empty; media is taken here for the same reason as in
+     * {@link #of(String, List, Map)}: a media-only task cannot be built first and given its
+     * media later.
+     */
+    public static AgentTask ofStreaming(String input, List<MediaRef> media, Consumer<String> tokenCallback) {
         Objects.requireNonNull(tokenCallback, "tokenCallback must not be null");
         return new AgentTask(
                 UUID.randomUUID().toString(),
                 input,
-                List.of(),
+                media,
                 RunContext.empty(),
                 null,
                 "system",
