@@ -1,0 +1,254 @@
+package io.ara.runtime.contract;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import io.ara.core.agent.processor.ProcessingResult;
+
+/**
+ * The rows are the specimen documents of ICAO 9303 (state UTO), and made-up Italian identity
+ * cards built by {@link #cie}. Every reading is passed on, with the outcome of the check added as
+ * {@code mrz_check}.
+ */
+class Icao9303MrzValidatorTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private static final String TD3_NAME = "P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<";
+    private static final String TD3_DATA = "L898902C36UTO7408122F1204159ZE184226B<<<<<10";
+
+    private static final String TD1_UPPER = "I<UTOD231458907<<<<<<<<<<<<<<<";
+    private static final String TD1_MIDDLE = "7408122F1204159UTO<<<<<<<<<<<6";
+    private static final String TD1_LOWER = "ERIKSSON<<ANNA<MARIA<<<<<<<<<<";
+
+    /** The answer the validator passes on, for a present MRZ with these rows. */
+    private static JsonNode check(String... rows) throws Exception {
+        return passed(new Icao9303MrzValidator().process(
+                "{\"surname\": \"ERIKSSON\", \"mrz\": {\"present\": true, \"lines\": [\""
+                        + String.join("\", \"", rows) + "\"]}}"));
+    }
+
+    private static JsonNode passed(ProcessingResult result) throws Exception {
+        assertTrue(result instanceof ProcessingResult.Pass, "a reading is never rejected: " + result);
+        return MAPPER.readTree(((ProcessingResult.Pass) result).value());
+    }
+
+    private static String status(JsonNode answer) {
+        return answer.path("mrz_check").path("status").asText();
+    }
+
+    private static List<String> failedFields(JsonNode answer) {
+        List<String> fields = new ArrayList<>();
+        answer.path("mrz_check").path("fields").forEach(field -> fields.add(field.asText()));
+        return fields;
+    }
+
+    @Test
+    void thePassportSpecimen_passes() throws Exception {
+        assertEquals("passed", status(check(TD3_NAME, TD3_DATA)));
+    }
+
+    @Test
+    void theTd1Specimen_passes() throws Exception {
+        assertEquals("passed", status(check(TD1_UPPER, TD1_MIDDLE, TD1_LOWER)));
+    }
+
+    @Test
+    void theTd2Specimen_passes() throws Exception {
+        assertEquals("passed",
+                status(check("I<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<", "D231458907UTO7408122F1204159<<<<<<<6")));
+    }
+
+    @Test
+    void aDocumentNumberLongerThanNineCharacters_passes() throws Exception {
+        assertEquals("passed", status(check("I<UTOD23145890<7349<<<<<<<<<<<", "3407127M9507122UTO<<<<<<<<<<<2",
+                "STEVENSON<<PETER<JOHN<<<<<<<<<")));
+    }
+
+    @Test
+    void aMisreadCharacter_failsNamingTheFields_andKeepsTheRestOfTheAnswer() throws Exception {
+        // One misread character of the date of birth.
+        JsonNode answer = check(TD3_NAME, TD3_DATA.replace("740812", "740872"));
+
+        assertEquals("failed", status(answer));
+        assertEquals(List.of("date of birth", "composite"), failedFields(answer));
+        assertEquals("ERIKSSON", answer.path("surname").asText(), "the extracted fields are not lost");
+    }
+
+    @Test
+    void aPassedMrz_addsItsDecodedFields_besideTheModelsOwn() throws Exception {
+        JsonNode answer = check(TD1_UPPER, TD1_MIDDLE, TD1_LOWER);
+
+        assertEquals("D23145890", answer.path("mrz_fields").path("document_number").asText());
+        assertEquals("1974-08-12", answer.path("mrz_fields").path("date_of_birth").asText());
+        assertEquals("ERIKSSON", answer.path("surname").asText(), "the model's fields are left as they are");
+    }
+
+    @Test
+    void aFailedMrz_isNotDecoded() throws Exception {
+        assertFalse(check(TD3_NAME, TD3_DATA.replace("740812", "740872")).has("mrz_fields"));
+        assertFalse(passed(new Icao9303MrzValidator().process("{\"mrz\": {\"present\": false}}")).has("mrz_fields"));
+    }
+
+    @Test
+    void miscountedFillers_areRepaired_andTheRepairedRowsReturned() throws Exception {
+        JsonNode answer = check("I<UTOD231458907<<<<<<<<<<<<<", "7408122F1204159UTO<<<<<<<<<<<<<6",
+                "ERIKSSON<<ANNA<MARIA<<<<<<<<");
+
+        assertEquals("passed", status(answer));
+        assertEquals(TD1_UPPER, answer.path("mrz").path("lines").get(0).asText());
+        assertEquals(TD1_MIDDLE, answer.path("mrz").path("lines").get(1).asText());
+    }
+
+    @Test
+    void thePassportDataRow_isRepairedAroundItsTwoCheckDigits() throws Exception {
+        assertEquals("passed", status(check(TD3_NAME.substring(0, 40), TD3_DATA.replace("<<<<<10", "<<<10"))));
+    }
+
+    @Test
+    void aMisreadCharacter_inARepairedRow_stillFails() throws Exception {
+        assertEquals("failed",
+                status(check("I<UTOD231458807<<<<<<<<<<<<<", TD1_MIDDLE, TD1_LOWER)));
+    }
+
+    @Test
+    void rowsThatAreNotAnMrz_failWithTheirLengths() throws Exception {
+        // A data character is missing and there is no filler run to resize.
+        JsonNode answer = check(TD3_NAME, TD3_DATA.substring(1).replace("<", "A"));
+
+        assertEquals("failed", status(answer));
+        assertTrue(answer.path("mrz_check").path("reason").asText().contains("[44, 43]"), answer.toString());
+    }
+
+    @Test
+    void aPresentMrzWithoutRows_fails() throws Exception {
+        assertEquals("failed", status(passed(new Icao9303MrzValidator().process("{\"mrz\": {\"present\": true}}"))));
+    }
+
+    @Test
+    void aDocumentDeclaredWithoutMrz_isReportedAbsent() throws Exception {
+        assertEquals("absent", status(passed(new Icao9303MrzValidator().process("{\"mrz\": {\"present\": false}}"))));
+    }
+
+    @Test
+    void anAnswerThatIsNotAJsonObject_isRejected_sinceThereIsNothingToReportIn() {
+        assertTrue(new Icao9303MrzValidator().process("not json") instanceof ProcessingResult.Reject);
+        assertTrue(new Icao9303MrzValidator().process("[1, 2]") instanceof ProcessingResult.Reject);
+        assertFalse(new Icao9303MrzValidator().process("{}") instanceof ProcessingResult.Reject);
+    }
+
+    // ── O and 0 in the number of an Italian identity card ─────────────────────────────────
+
+    /**
+     * A consistent Italian CIE MRZ for {@code number}, every check digit computed on it. Numbers,
+     * dates and name are made up (the name is the ICAO specimen's); none belongs to a real card.
+     */
+    private static String[] cie(String number) {
+        String upper = "C<ITA" + number + Icao9303MrzValidator.checkDigit(number) + "<".repeat(15);
+        String dob = "850315", expiry = "300315";
+        String middleNoComposite = dob + Icao9303MrzValidator.checkDigit(dob) + "F" + expiry
+                + Icao9303MrzValidator.checkDigit(expiry) + "ITA" + "<".repeat(11);
+        char composite = Icao9303MrzValidator.checkDigit(upper.substring(5) + middleNoComposite.substring(0, 7)
+                + middleNoComposite.substring(8, 15) + middleNoComposite.substring(18, 29));
+        return new String[] {upper, middleNoComposite + composite, TD1_LOWER};
+    }
+
+    /** {@code rows} with the document number in row 1 written as {@code misread}. */
+    private static String[] misreading(String[] rows, String misread) {
+        return new String[] {rows[0].substring(0, 5) + misread + rows[0].substring(14), rows[1], rows[2]};
+    }
+
+    @Test
+    void aZeroWhereTheCieNumberWantsALetter_isReadAsO_andTheDocumentPasses() throws Exception {
+        JsonNode answer = check(misreading(cie("CA12345XO"), "CA12345X0"));
+
+        assertEquals("passed", status(answer));
+        assertEquals("C<ITACA12345XO", answer.path("mrz").path("lines").get(0).asText().substring(0, 14),
+                "the corrected row replaces the one read");
+        assertEquals("[\"row 1, position 14: 0 -> O\"]", answer.path("mrz_check").path("corrected").toString());
+    }
+
+    @Test
+    void anOWhereTheCieNumberWantsADigit_isReadAsZero() throws Exception {
+        JsonNode answer = check(misreading(cie("CA10234PB"), "CA1O234PB"));
+
+        assertEquals("passed", status(answer));
+        assertEquals("[\"row 1, position 9: O -> 0\"]", answer.path("mrz_check").path("corrected").toString());
+    }
+
+    @Test
+    void aCorrectedNumberThatStillFailsItsCheck_isReportedFailed_andTheReadingIsKept() throws Exception {
+        // The correction fixes the O but another character was misread too: 9 for 5.
+        String[] read = misreading(cie("CA12345XO"), "CA12349X0");
+        JsonNode answer = check(read);
+
+        assertEquals("failed", status(answer));
+        assertTrue(failedFields(answer).contains("document number"));
+        assertTrue(answer.path("mrz_check").path("corrected").isMissingNode(),
+                "a correction the check digits did not confirm is not reported as made");
+        assertEquals(read[0], answer.path("mrz").path("lines").get(0).asText(), "the model's reading stays");
+    }
+
+    @Test
+    void aWellReadCieNumber_isLeftAlone_withNoCorrection() throws Exception {
+        JsonNode answer = check(cie("CA67890DE"));
+
+        assertEquals("passed", status(answer));
+        assertTrue(answer.path("mrz_check").path("corrected").isMissingNode());
+    }
+
+    @Test
+    void aNumberThatDoesNotFitTheShape_isLeftAsRead() {
+        List<String> corrections = new ArrayList<>();
+        List<String> rows = List.of(misreading(cie("CA12345XO"), "CAC12345X"));   // the stutter: shape broken
+
+        assertEquals(rows, Icao9303MrzNormalizer.byPosition(rows, corrections));
+        assertTrue(corrections.isEmpty());
+    }
+
+    @Test
+    void anotherStatesCard_isNeverCorrected() {
+        List<String> corrections = new ArrayList<>();
+        List<String> rows = List.of(TD1_UPPER.replace("D231458907", "D2314589O7"), TD1_MIDDLE, TD1_LOWER);
+
+        assertEquals(rows, Icao9303MrzNormalizer.byPosition(rows, corrections));
+        assertTrue(corrections.isEmpty());
+    }
+
+    // ── letters an MRZ never holds ────────────────────────────────────────────────────────
+
+    @Test
+    void anAccentedLetterInTheNameRow_isReadPlain_andTheOtherRowsAreChecked() throws Exception {
+        // A reading as models give it back: a filler missing in every row, an accent in the name.
+        // The card is cie("CA67890DE"), written out so the misreading is visible.
+        JsonNode answer = check("C<ITACA67890DE5<<<<<<<<<<<<<<", "8503150F3003150ITA<<<<<<<<<<2",
+                "ERIKSSON<<ANNA<MARÌA<<<<<<<<<");
+
+        assertEquals("passed", status(answer));
+        assertEquals(TD1_LOWER, answer.path("mrz").path("lines").get(2).asText());
+        assertEquals("[\"row 3, position 19: Ì -> I\"]", answer.path("mrz_check").path("corrected").toString());
+    }
+
+    @Test
+    void aLowerCaseLetter_isReadAsItsCapital() throws Exception {
+        assertEquals("passed", status(check(TD1_UPPER, TD1_MIDDLE, "Eriksson<<ANNA<MARIA<<<<<<<<<<")));
+    }
+
+    @Test
+    void aCharacterThatIsNoLetter_isNamedInTheReason() throws Exception {
+        JsonNode answer = check(TD1_UPPER, TD1_MIDDLE.replace("UTO", "U*O"), TD1_LOWER);
+
+        assertEquals("failed", status(answer));
+        assertEquals("row 2 holds characters an MRZ never has (only A-Z, 0-9 and '<'): '*'",
+                answer.path("mrz_check").path("reason").asText());
+    }
+}

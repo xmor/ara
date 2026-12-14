@@ -56,6 +56,7 @@ cannot reject — it only transforms the system prompt string.
 | `MarkdownFenceStripper` | Strips the **outer** ```` ``` ```` fence LLMs commonly wrap around a whole JSON/code response. Singleton via `instance()`. Pass-through if no fence found. |
 | `CodeFenceExtractor` | Extracts the **inner content of one specific fenced block** out of a larger response that mixes prose and code — `forLanguage("java")`, or the convenience factories `java()`/`json()`/`python()`/`sql()`/`anonymous()`. Different from `MarkdownFenceStripper`: that one assumes the *whole* output is one fence; this one searches for a tagged fence inside mixed content. Pass-through if no matching fence is found. |
 | `MinLengthValidator` | `atLeast(minChars)` — rejects near-empty LLM responses. |
+| `Icao9303MrzValidator` | Checks the ICAO 9303 check digits of the machine readable zone an agent transcribed from an identity document (`{"mrz": {"present": true, "lines": [...]}}`; TD1, TD2, TD3) and adds the outcome as `mrz_check` (`passed` / `failed` with the fields / `absent`), plus the fields decoded by position as `mrz_fields` when it passed. **Reports instead of rejecting**: a model rereading the same scan gives the same misreading, so a repair could only fail again. Before checking, it undoes look-alike misreadings by position (O/0, I/1…, accents, the Italian CIE number shape) and keeps a correction only if the check digits then pass, listing it under `corrected`. Rejects only an answer that is not a JSON object. |
 
 ## Prompt shapers
 
