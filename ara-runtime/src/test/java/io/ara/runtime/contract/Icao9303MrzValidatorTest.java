@@ -130,6 +130,16 @@ class Icao9303MrzValidatorTest {
     }
 
     @Test
+    void anAnswerInAMarkdownFence_isChecked_andPassedOnBare() throws Exception {
+        String fenced = "```json\n{\"mrz\": {\"present\": true, \"lines\": [\"" + TD3_NAME + "\", \"" + TD3_DATA
+                + "\"]}}\n```";
+
+        JsonNode answer = passed(new Icao9303MrzValidator().process(fenced));
+
+        assertEquals("passed", status(answer));
+    }
+
+    @Test
     void aPresentMrzWithoutRows_fails() throws Exception {
         assertEquals("failed", status(passed(new Icao9303MrzValidator().process("{\"mrz\": {\"present\": true}}"))));
     }

@@ -105,7 +105,8 @@
       "properties": {
         "inputSchemaRef": { "type": "string" },
         "outputSchemaRef": { "type": "string", "description": "Id of the registered output schema the answer must match. With llm.primary.nativeJsonSchema = true it is sent as a provider-native response_format; otherwise it is appended to the system prompt." },
-        "outputRepairAttempts": { "type": "integer", "minimum": 0 }
+        "outputRepairAttempts": { "type": "integer", "minimum": 0 },
+        "outputValidators": { "$ref": "#/$defs/stringList", "description": "Names of output processors registered on the runtime (such as icao9303-mrz) that run on the answer after the output schema, in this order. A name the runtime does not know is an error." }
       }
     },
     "fewShotRefs": { "$ref": "#/$defs/stringList" }

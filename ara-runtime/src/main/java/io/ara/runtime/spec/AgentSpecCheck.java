@@ -41,6 +41,9 @@ import java.util.Set;
  * servers; a server that cannot be reached is reported, not thrown. The read waits as long as the
  * server's connector and tool listing do — the same wait the agent's first session would have.
  *
+ * <p><b>Output validators.</b> Each name in {@code contract.outputValidators} is checked against
+ * the processors registered on the runtime.
+ *
  * <p><b>What it does not cover.</b> A wrong strategy name already fails loudly at the first
  * task ({@code ExecutionPlanner}). A tool hidden from an agent by an authorization scope still
  * counts as known: it exists, it is merely not visible to that caller.
@@ -52,8 +55,8 @@ public final class AgentSpecCheck {
     private AgentSpecCheck() {}
 
     /**
-     * The problems found, one readable sentence each; empty when every referenced tool and
-     * LLM client is registered on {@code runtime}.
+     * The problems found, one readable sentence each; empty when every referenced tool, LLM
+     * client and output validator is registered on {@code runtime}.
      */
     public static List<String> problems(AgentSpec spec, AraRuntime runtime) {
         Objects.requireNonNull(spec, "spec must not be null");
@@ -72,7 +75,21 @@ public final class AgentSpecCheck {
         for (int index = 0; index < config.llm().fallbacks().size(); index++) {
             checkModel(config.llm().fallbacks().get(index), "llm.fallbacks[" + index + "]", runtime, problems);
         }
+        checkOutputValidators(spec.outputValidators(), runtime, problems);
         return problems;
+    }
+
+    /**
+     * Reports the validator names the runtime has no processor for. Building the agent would refuse
+     * them too, but only when it is built: reported here, the name is fixed before the spec is saved.
+     */
+    private static void checkOutputValidators(List<String> names, AraRuntime runtime, List<String> problems) {
+        for (String name : names) {
+            if (!runtime.outputProcessors().containsKey(name)) {
+                problems.add("output validator '" + name + "' (contract.outputValidators) is not registered on the "
+                        + "runtime; registered: " + runtime.outputProcessors().keySet().stream().sorted().toList());
+            }
+        }
     }
 
     /**

@@ -29,7 +29,7 @@ import static io.ara.runtime.spec.DocumentFields.stringArray;
  *   "llm":       { "primary", "fallbacks", "selectionPolicy", "logIo", "logIoMaxChars" },
  *   "execution": { "strategy", "tools", "mcpServers", "maxIterations", "timeout", ... },
  *   "memory":    { "workingMemoryTokenBudget", "workingMemoryEviction", ... },
- *   "contract":  { "inputSchemaRef", "outputSchemaRef", "outputRepairAttempts" },
+ *   "contract":  { "inputSchemaRef", "outputSchemaRef", "outputRepairAttempts", "outputValidators" },
  *   "fewShotRefs": [ ... ] }
  * }</pre>
  *
@@ -104,13 +104,14 @@ public final class AgentSpecDocument {
         String inputSchemaRef = contract.string("inputSchemaRef");
         String outputSchemaRef = contract.string("outputSchemaRef");
         Integer repairAttempts = contract.integer("outputRepairAttempts");
+        List<String> validators = contract.stringList("outputValidators");
         contract.finish();
         List<String> fewShotRefs = root.stringList("fewShotRefs");
         root.finish();
 
         AgentConfig config = guard("", builder::build);
         return guard("contract", () -> overlays(AgentSpec.root(config), fewShotRefs, inputSchemaRef,
-                outputSchemaRef, repairAttempts));
+                outputSchemaRef, repairAttempts).withOutputValidators(validators));
     }
 
     private static void checkVersion(DocumentFields root) {
@@ -240,6 +241,11 @@ public final class AgentSpecDocument {
         put(out, "inputSchemaRef", spec.schemaRef());
         put(out, "outputSchemaRef", spec.outputSchemaRef());
         out.put("outputRepairAttempts", spec.outputRepairAttempts());
+        // Written only when some are named, like memory.replayToolCalls: a document that names none
+        // keeps the shape it had before the field existed, so a reader that predates it still reads it.
+        if (!spec.outputValidators().isEmpty()) {
+            out.set("outputValidators", stringArray(spec.outputValidators()));
+        }
         return out;
     }
 }

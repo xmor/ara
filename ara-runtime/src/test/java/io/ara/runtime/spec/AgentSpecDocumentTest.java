@@ -76,7 +76,8 @@ class AgentSpecDocumentTest {
                 .build();
         return AgentSpec.root(config)
                 .withFewShotRefs(List.of("shot-1", "shot-2")).withSchemaRef("in-v1")
-                .withOutputSchemaRef("out-v1").withOutputRepairAttempts(2);
+                .withOutputSchemaRef("out-v1").withOutputRepairAttempts(2)
+                .withOutputValidators(List.of("icao9303-mrz", "house-rules"));
     }
 
     private static ObjectNode minimalDocument() {
@@ -110,6 +111,23 @@ class AgentSpecDocumentTest {
         assertEquals("in-v1", back.schemaRef());
         assertEquals("out-v1", back.outputSchemaRef());
         assertEquals(2, back.outputRepairAttempts());
+        assertEquals(List.of("icao9303-mrz", "house-rules"), back.outputValidators());
+    }
+
+    @Test
+    void outputValidators_areWrittenOnlyWhenSomeAreNamed_soAnOlderDocumentKeepsItsShape() {
+        AgentSpec none = AgentSpecDocument.decode(minimalDocument());
+
+        assertFalse(AgentSpecDocument.encode(none).path("contract").has("outputValidators"));
+        assertEquals(List.of(), none.outputValidators());
+    }
+
+    @Test
+    void decode_aBlankValidatorName_isReportedUnderContract() throws Exception {
+        ObjectNode document = minimalDocument();
+        document.putObject("contract").putArray("outputValidators").add(" ");
+
+        assertTrue(rejected(document).getMessage().contains("contract"));
     }
 
     @Test

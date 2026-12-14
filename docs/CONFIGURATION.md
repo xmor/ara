@@ -384,7 +384,9 @@ AgentSpecFormats formats = AgentSpecFormats.defaults();      // JSON built in
 AgentSpec spec = formats.read(Path.of("triage.json"));        // format chosen by extension
 
 List<String> problems = AgentSpecCheck.problems(spec, runtime); // optional, see below
-AraAgent agent = runtime.createAgent(spec.config());
+AgentContract.Builder contract = AgentContract.builder();      // only if the file names output validators
+SpecOutputValidators.applyTo(contract, spec, runtime.outputProcessors());
+AraAgent agent = runtime.createAgent(spec.config(), contract.build());
 
 formats.write(spec, Path.of("triage-export.json"));           // and back out
 ```
@@ -403,8 +405,9 @@ formats.write(spec, Path.of("triage-export.json"));           // and back out
 A runnable version is `spec/AgentFromFileExample`.
 
 **Sections.** `agent` (identity; `type` is the only required field and may not be blank or
-`"generic"`), `llm`, `execution`, `memory`, `contract` (input/output schema references and
-repair attempts) and `fewShotRefs`. The field names follow the tables above: `execution.tools`
+`"generic"`), `llm`, `execution`, `memory`, `contract` (input/output schema references, repair
+attempts, and `outputValidators`: names of output processors registered on the runtime, such as
+the built-in `icao9303-mrz`, run on the answer after the schema) and `fewShotRefs`. The field names follow the tables above: `execution.tools`
 is `enabledTools`, `execution.timeout` is `executionTimeout`, and so on. `AgentSpecDocument`'s
 javadoc lists them all.
 

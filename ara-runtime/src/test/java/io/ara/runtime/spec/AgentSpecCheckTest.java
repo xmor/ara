@@ -101,6 +101,29 @@ class AgentSpecCheckTest {
     }
 
     @Test
+    void theBuiltInValidator_isKnown_andAnUnregisteredOne_isReportedWithTheRegisteredNames() {
+        AgentSpec spec = spec("main", "search").withOutputValidators(List.of("icao9303-mrz", "icao-mrz"));
+
+        List<String> problems = AgentSpecCheck.problems(spec, runtime());
+
+        assertEquals(1, problems.size());
+        assertTrue(problems.get(0).contains("'icao-mrz'") && problems.get(0).contains("(contract.outputValidators)")
+                && problems.get(0).contains("[icao9303-mrz]"), problems.get(0));
+    }
+
+    @Test
+    void aValidatorTheApplicationRegistered_isKnown() {
+        AraRuntime runtime = AraRuntime.builder()
+                .llmClient("main", ScriptedLlmClient.script().thenFinalAnswer("ok").build())
+                .toolRegistry(ONE_TOOL)
+                .outputProcessor("house-rules", io.ara.core.agent.processor.ProcessingResult::pass)
+                .build();
+
+        assertEquals(List.of(), AgentSpecCheck.problems(
+                spec("main", "search").withOutputValidators(List.of("house-rules")), runtime));
+    }
+
+    @Test
     void allProblemsAreCollected_notJustTheFirst() {
         assertEquals(3, AgentSpecCheck.problems(spec("tpyo", "serach", "calc"), runtime()).size());
     }

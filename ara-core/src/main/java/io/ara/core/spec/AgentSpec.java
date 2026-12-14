@@ -21,7 +21,8 @@ import java.util.Objects;
  * {@link #derive(AgentConfig)} (a child of an existing spec); the canonical constructor
  * is for deserialisation and copying. {@link #withStatus(SpecStatus)} moves a spec
  * through its lifecycle, and {@link #withFewShotRefs(List)} / {@link #withSchemaRef(String)} /
- * {@link #withOutputSchemaRef(String)} / {@link #withOutputRepairAttempts(int)} change the overlay
+ * {@link #withOutputSchemaRef(String)} / {@link #withOutputRepairAttempts(int)} /
+ * {@link #withOutputValidators(List)} change the overlay
  * axes — none of them touches the hash or the version (ADR-0065 D5, ADR-0066 D6, ADR-0077 D1).
  *
  * <h2>The three overlay axes</h2>
@@ -43,6 +44,16 @@ import java.util.Objects;
  * fails the task ({@code AgentContract.outputRepairAttempts()}, {@code 0} = off). It is a number,
  * not a reference, so it has no catalog behind it — but it is just as much a part of <em>what runs</em>
  * (it changes the cost and the success rate), which is why it moves {@link #effectiveHash()} too.
+ *
+ * <p>{@code outputValidators} is the third piece of the output side: the names of procedural checks
+ * (an {@code OutputProcessor} each, such as the ICAO 9303 check digits of an identity document) that
+ * run on the answer after the output schema, in the listed order. Like the schema refs it is a
+ * reference, resolved at {@code createAgent()} against the processors the runtime registers by name,
+ * so the spec stays a plain document and a deployment can add its own checks without a new spec type.
+ * A name the runtime does not know is an error there, never a check silently skipped. Discarded: a
+ * fixed set of names in the library (every new check would need a release), and a keyword inside the
+ * output schema (the schema also goes to providers as a {@code response_format}, whose strict modes
+ * refuse keywords they do not know).
  *
  * <p><b>{@code outputSchemaRef} and {@code nativeJsonSchema} exclude each other.</b> The runtime
  * delivers an output schema to the model by appending it to the system prompt, and only when the
@@ -68,7 +79,8 @@ public record AgentSpec(
         List<String> fewShotRefs,
         String       schemaRef,
         String       outputSchemaRef,
-        int          outputRepairAttempts
+        int          outputRepairAttempts,
+        List<String> outputValidators
 ) {
 
     public AgentSpec {
@@ -79,6 +91,22 @@ public record AgentSpec(
         if (outputRepairAttempts < 0) {
             throw new IllegalArgumentException("outputRepairAttempts must be >= 0, was " + outputRepairAttempts);
         }
+        // null is "none", not an error: a spec archived before this component existed decodes it as null.
+        outputValidators = List.copyOf(Objects.requireNonNullElse(outputValidators, List.of()));
+        for (String name : outputValidators) {
+            if (name.isBlank()) {
+                throw new IllegalArgumentException("outputValidators must not hold a blank name: " + outputValidators);
+            }
+        }
+    }
+
+    /**
+     * The shape before {@code outputValidators}, kept so every existing direct
+     * {@code new AgentSpec(...)} call keeps compiling, with no named validator.
+     */
+    public AgentSpec(AgentConfig config, SpecLineage lineage, List<String> fewShotRefs, String schemaRef,
+                     String outputSchemaRef, int outputRepairAttempts) {
+        this(config, lineage, fewShotRefs, schemaRef, outputSchemaRef, outputRepairAttempts, List.of());
     }
 
     /**
@@ -108,7 +136,7 @@ public record AgentSpec(
      */
     public static AgentSpec root(AgentConfig config) {
         SpecLineage.validate(config);
-        return new AgentSpec(config, SpecLineage.root(config), List.of(), null, null, 0);
+        return new AgentSpec(config, SpecLineage.root(config), List.of(), null, null, 0, List.of());
     }
 
     /**
@@ -124,7 +152,7 @@ public record AgentSpec(
     public AgentSpec derive(AgentConfig newConfig) {
         SpecLineage.validate(newConfig);
         return new AgentSpec(newConfig, lineage.deriveFrom(this, newConfig), fewShotRefs, schemaRef, outputSchemaRef,
-                outputRepairAttempts);
+                outputRepairAttempts, outputValidators);
     }
 
     /**
@@ -135,7 +163,7 @@ public record AgentSpec(
      */
     public AgentSpec withStatus(SpecStatus newStatus) {
         return new AgentSpec(config, lineage.withStatus(newStatus), fewShotRefs, schemaRef, outputSchemaRef,
-                outputRepairAttempts);
+                outputRepairAttempts, outputValidators);
     }
 
     /**
@@ -145,7 +173,8 @@ public record AgentSpec(
      * of the behavioural identity.
      */
     public AgentSpec withFewShotRefs(List<String> newFewShotRefs) {
-        return new AgentSpec(config, lineage, newFewShotRefs, schemaRef, outputSchemaRef, outputRepairAttempts);
+        return new AgentSpec(config, lineage, newFewShotRefs, schemaRef, outputSchemaRef, outputRepairAttempts,
+                outputValidators);
     }
 
     /**
@@ -158,7 +187,8 @@ public record AgentSpec(
      *                     to declare no input schema
      */
     public AgentSpec withSchemaRef(String newSchemaRef) {
-        return new AgentSpec(config, lineage, fewShotRefs, newSchemaRef, outputSchemaRef, outputRepairAttempts);
+        return new AgentSpec(config, lineage, fewShotRefs, newSchemaRef, outputSchemaRef, outputRepairAttempts,
+                outputValidators);
     }
 
     /**
@@ -173,7 +203,8 @@ public record AgentSpec(
      *                                  see the class javadoc
      */
     public AgentSpec withOutputSchemaRef(String newOutputSchemaRef) {
-        return new AgentSpec(config, lineage, fewShotRefs, schemaRef, newOutputSchemaRef, outputRepairAttempts);
+        return new AgentSpec(config, lineage, fewShotRefs, schemaRef, newOutputSchemaRef, outputRepairAttempts,
+                outputValidators);
     }
 
     /**
@@ -185,7 +216,19 @@ public record AgentSpec(
      * @throws IllegalArgumentException if {@code attempts} is negative
      */
     public AgentSpec withOutputRepairAttempts(int attempts) {
-        return new AgentSpec(config, lineage, fewShotRefs, schemaRef, outputSchemaRef, attempts);
+        return new AgentSpec(config, lineage, fewShotRefs, schemaRef, outputSchemaRef, attempts, outputValidators);
+    }
+
+    /**
+     * The same spec with a different list of named output validators — an overlay change like the
+     * others: {@code config}, {@code specHash}, {@code specVersion} and {@code status} are unchanged,
+     * and only {@link #effectiveHash()} moves.
+     *
+     * @param names the validators' names, in the order they run; empty for none
+     * @throws IllegalArgumentException if a name is blank
+     */
+    public AgentSpec withOutputValidators(List<String> names) {
+        return new AgentSpec(config, lineage, fewShotRefs, schemaRef, outputSchemaRef, outputRepairAttempts, names);
     }
 
     /** Shorthand for {@code lineage().specHash()} — the behavioural identity of this spec. */
@@ -196,18 +239,20 @@ public record AgentSpec(
     /**
      * The identity of <em>what actually runs</em>: {@link #specHash()} when no overlay ref
      * is set, and {@code specHash + "+" + digest} as soon as {@link #fewShotRefs()},
-     * {@link #schemaRef()} or {@link #outputSchemaRef()} is — see the class javadoc for why the
+     * {@link #schemaRef()}, {@link #outputSchemaRef()}, {@link #outputRepairAttempts()} or
+     * {@link #outputValidators()} is — see the class javadoc for why the
      * evolution cycle needs an identifier the behavioural hash cannot provide.
      *
-     * <p>Deterministic and order-sensitive on {@code fewShotRefs} (the order examples are
-     * shown in is itself part of what runs), and it keeps the {@code specHash} prefix so a
+     * <p>Deterministic and order-sensitive on {@code fewShotRefs} and {@code outputValidators} (the
+     * order examples are shown in, and the order checks run in, are part of what runs), and it keeps the {@code specHash} prefix so a
      * candidate id remains readable back to the config it derives from.
      */
     public String effectiveHash() {
-        if (fewShotRefs.isEmpty() && schemaRef == null && outputSchemaRef == null && outputRepairAttempts == 0) {
+        if (fewShotRefs.isEmpty() && schemaRef == null && outputSchemaRef == null && outputRepairAttempts == 0
+                && outputValidators.isEmpty()) {
             return lineage.specHash();
         }
-        return lineage.specHash() + "+"
-                + SpecLineage.overlayDigest(fewShotRefs, schemaRef, outputSchemaRef, outputRepairAttempts);
+        return lineage.specHash() + "+" + SpecLineage.overlayDigest(fewShotRefs, schemaRef, outputSchemaRef,
+                outputRepairAttempts, outputValidators);
     }
 }

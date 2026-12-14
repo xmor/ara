@@ -47,7 +47,7 @@ import io.ara.core.agent.processor.ProcessingResult;
  * correct fields included. The misreading is a fact about the scan, not about the answer's form,
  * so it belongs in the answer, where the caller can accept the document, discard it or send it to
  * a person. Only an answer that is not a JSON object is rejected, since there is nothing to add
- * the outcome to.
+ * the outcome to. A markdown fence around the object is tolerated and dropped.
  *
  * <p>Language models miscount long runs of {@code <}, so a row of the wrong length is repaired
  * by resizing its filler run; like every correction, it reaches the answer only if the check passes.
@@ -66,6 +66,9 @@ import io.ara.core.agent.processor.ProcessingResult;
  */
 public final class Icao9303MrzValidator implements OutputProcessor {
 
+    /** The name every runtime registers it under, for an agent definition to ask for it. */
+    public static final String NAME = "icao9303-mrz";
+
     /** The key the outcome is written under, at the top level of the answer. */
     public static final String RESULT_KEY = "mrz_check";
 
@@ -79,7 +82,7 @@ public final class Icao9303MrzValidator implements OutputProcessor {
     public ProcessingResult process(String content) {
         JsonNode parsed;
         try {
-            parsed = MAPPER.readTree(content == null ? "" : content);
+            parsed = MAPPER.readTree(withoutFence(content));
         } catch (JsonProcessingException e) {
             return ProcessingResult.reject("MRZ check: the answer is not valid JSON");
         }
@@ -122,6 +125,15 @@ public final class Icao9303MrzValidator implements OutputProcessor {
             failed.forEach(fields::add);
         }
         return ProcessingResult.pass(root.toString());
+    }
+
+    /**
+     * The answer without the markdown fence models often wrap JSON in. The check reads the answer
+     * itself, so it does not rely on a {@link MarkdownFenceStripper} placed before it: the answer it
+     * passes on is the bare JSON object, fence or not.
+     */
+    private static String withoutFence(String content) {
+        return ((ProcessingResult.Pass) MarkdownFenceStripper.instance().process(content)).value();
     }
 
     private static void putCorrections(ObjectNode outcome, List<String> corrections) {

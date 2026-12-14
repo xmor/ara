@@ -47,6 +47,8 @@ import io.ara.core.media.MediaStore;
 import io.ara.runtime.llm.InstrumentedLlmClient;
 import io.ara.runtime.memory.SlidingWindowMemoryManager;
 import io.ara.core.retriever.Retriever;
+import io.ara.core.agent.processor.OutputProcessor;
+import io.ara.runtime.contract.Icao9303MrzValidator;
 import io.ara.core.retriever.RetrieverRouter;
 import io.ara.runtime.event.AttachmentPolicy;
 import io.ara.runtime.event.EventBroker;
@@ -140,6 +142,7 @@ public final class AraRuntime implements AutoCloseable {
     private volatile UnaryOperator<LlmClient> registeredClientWrapper = UnaryOperator.identity();
     private final ToolRegistry     toolRegistry;
     private final Map<String, Retriever> retrievers;
+    private final Map<String, OutputProcessor> outputProcessors;
     /**
      * The shared agent behind {@link #ask}/{@link #askText}, created on first use. Volatile
      * so the common read is lock-free; {@link #defaultAgent()} guards the create with
@@ -162,6 +165,7 @@ public final class AraRuntime implements AutoCloseable {
             Map<String, LlmClient> llmClients,
             ToolRegistry toolRegistry,
             Map<String, Retriever> retrievers,
+            Map<String, OutputProcessor> outputProcessors,
             TriggerDispatcher dispatcher,
             EventBroker events) {
         this.config        = config;
@@ -183,6 +187,7 @@ public final class AraRuntime implements AutoCloseable {
         this.llmClientsView = java.util.Collections.unmodifiableMap(this.llmClients);
         this.toolRegistry  = toolRegistry;
         this.retrievers    = retrievers;
+        this.outputProcessors = outputProcessors;
     }
 
     // ── lifecycle ─────────────────────────────────────────────────────────────
@@ -830,6 +835,20 @@ public final class AraRuntime implements AutoCloseable {
      */
     public Map<String, Retriever> retrievers() { return retrievers; }
 
+    /**
+     * The output processors registered by name ({@link Builder#outputProcessor}), the built-in ones
+     * included: what an agent definition can name in its contract to have a check run on its answer.
+     *
+     * <p>Only a lookup, with no policy for a name that is missing: what that means is the caller's
+     * decision. A spec loaded from a file should fail on it, so no check is skipped unnoticed; an
+     * application reading definitions from a database at run time may rather fail every answer of that
+     * one agent and keep the others running.
+     *
+     * @return an immutable map from name to processor; never {@code null}, never empty (the built-in
+     *         processors are always there)
+     */
+    public Map<String, OutputProcessor> outputProcessors() { return outputProcessors; }
+
     /** Returns the {@link AgentScheduler} for registering and managing agent schedules. */
     public AgentScheduler scheduler() { return scheduler; }
 
@@ -1105,8 +1124,32 @@ public final class AraRuntime implements AutoCloseable {
         LlmClientFactory          llmClientFactory;
         LlmRouter                 reflectionRouter;
         final java.util.Map<String, McpServerBinding> mcpServers = new java.util.LinkedHashMap<>();
+        /** Starts with the built-in processors; {@link #outputProcessor} adds to it. */
+        final java.util.Map<String, OutputProcessor> namedOutputProcessors = new java.util.LinkedHashMap<>(
+                Map.of(Icao9303MrzValidator.NAME, new Icao9303MrzValidator()));
 
         private Builder() {}
+
+        /**
+         * Registers an {@link OutputProcessor} under {@code name}, so an agent definition can ask
+         * for it by name (the {@code outputValidators} of an {@code AgentSpec}). The built-in
+         * {@code "icao9303-mrz"} ({@link Icao9303MrzValidator}) is registered on every runtime.
+         *
+         * <p>A processor registered here runs on the answers of many agents at once, so it must be
+         * thread-safe; a stateless one is. Like every builder setter, the last call for a name wins,
+         * a built-in name included.
+         *
+         * @throws IllegalArgumentException if {@code name} is blank
+         */
+        public Builder outputProcessor(String name, OutputProcessor processor) {
+            Objects.requireNonNull(name, "name must not be null");
+            Objects.requireNonNull(processor, "processor must not be null");
+            if (name.isBlank()) {
+                throw new IllegalArgumentException("an output processor needs a name");
+            }
+            this.namedOutputProcessors.put(name, processor);
+            return this;
+        }
 
         /**
          * Registers an MCP server for ADR-039-managed lifecycle (lazy connection, shared
