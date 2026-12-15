@@ -56,6 +56,20 @@ class WorkflowRequestMediaTest {
     }
 
     @Test
+    void aRequestWithAttachmentsAndNoText_runs_theReadingNodeGetsTheAttachments() {
+        Recorder read = new Recorder("read-out");
+
+        WorkflowResult result = Workflow.of()
+                .agent("read", read).readsRequestMedia("read")
+                .build()
+                .run("", List.of(PAGE), pool);
+
+        // the task used to be built from the blank input first, and refused before the media was added
+        assertTrue(result.ok(), result.failureReason());
+        assertEquals(List.of(PAGE), read.media().get(0));
+    }
+
+    @Test
     void theEngineHasNoRuleOfItsOwn_anEntryNodeThatDidNotDeclareItGetsNothing() {
         Recorder entry = new Recorder("out");
         Recorder reader = new Recorder("out2");

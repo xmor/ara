@@ -191,11 +191,24 @@ public final class Workflow {
         /**
          * See {@link #agent(String, AraAgent)}. {@code taskShaper} maps the node's composed
          * input to the agent's {@link AgentTask}; {@code null} means the plain
-         * {@code AgentTask.of(input)}.
+         * {@code AgentTask.of(input)}. The run's media are added to the built task — a
+         * shaper that must see them (blank input with a document) is bound through
+         * {@link #agent(String, AgentBinding.MediaTaskShaper)} instead.
          */
         public Builder agent(String id, AraAgent agent, Function<String, AgentTask> taskShaper) {
             Objects.requireNonNull(agent, "agent must not be null");
-            return put(WorkflowNode.agent(id, new AgentBinding(agent, taskShaper)));
+            return put(WorkflowNode.agent(id, new AgentBinding(agent, taskShaper, null)));
+        }
+
+        /**
+         * See {@link #agent(String, AraAgent)}. The two-argument shaper gets the run's
+         * media with the input, so a blank input with a document attached builds a legal
+         * task — the media are there from the start, not added to a task that already
+         * refused the blank input.
+         */
+        public Builder agentWithMedia(String id, AraAgent agent, AgentBinding.MediaTaskShaper shaper) {
+            Objects.requireNonNull(agent, "agent must not be null");
+            return put(WorkflowNode.agent(id, AgentBinding.of(agent, shaper)));
         }
 
         /**

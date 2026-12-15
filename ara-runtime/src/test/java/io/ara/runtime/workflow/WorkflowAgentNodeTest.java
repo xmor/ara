@@ -142,7 +142,7 @@ class WorkflowAgentNodeTest {
     @Test
     void agentNode_preservesAgentBindingThroughWithMethods() {
         StubAgent stub = new StubAgent("A", 0, 0);
-        WorkflowNode node = WorkflowNode.agent("a", new AgentBinding(stub, null))
+        WorkflowNode node = WorkflowNode.agent("a", new AgentBinding(stub, null, null))
                 .withOnUncertainResume(UncertainResumePolicy.FAIL);
 
         assertNotNull(node.agent());

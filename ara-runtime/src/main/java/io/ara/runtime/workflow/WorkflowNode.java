@@ -275,10 +275,7 @@ public record WorkflowNode(
 
     private static NodeOutput executeAgent(String id, AgentBinding binding, String input, Map<String, Object> readState,
                                            List<MediaRef> media) {
-        AgentTask task = binding.taskFor(input);
-        if (!media.isEmpty()) {
-            task = task.withMedia(media);
-        }
+        AgentTask task = media.isEmpty() ? binding.taskFor(input) : binding.taskFor(input, media);
         if (!readState.isEmpty()) {
             task = task.withRunContext(task.runContext().withState(readOnlyView(task.runContext().state(), readState)));
         }
