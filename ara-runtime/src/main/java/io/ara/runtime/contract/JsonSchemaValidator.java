@@ -146,9 +146,14 @@ public final class JsonSchemaValidator implements InputProcessor, OutputProcesso
 
     @Override
     public ProcessingResult process(String payload) {
+        // The model often wraps JSON in a markdown fence, more on repair turns when the native
+        // schema is off. A fence is form, not content: strip it the same way the MRZ validator
+        // does before parsing, so a fenced but well-formed answer is judged on its content.
+        String content = ((ProcessingResult.Pass) MarkdownFenceStripper.instance()
+                .process(payload)).value();
         JsonNode root;
         try {
-            root = MAPPER.readTree(payload);
+            root = MAPPER.readTree(content);
         } catch (Exception e) {
             return ProcessingResult.reject("Invalid JSON: " + e.getMessage());
         }
@@ -158,7 +163,7 @@ public final class JsonSchemaValidator implements InputProcessor, OutputProcesso
         if (schema != null) {
             List<com.networknt.schema.Error> errors = schema.validate(root);
             return errors.isEmpty()
-                    ? ProcessingResult.pass(payload)
+                    ? ProcessingResult.pass(content)
                     : ProcessingResult.reject(describe(errors), issues(errors));
         }
         List<String> missing = new ArrayList<>();
@@ -168,7 +173,7 @@ public final class JsonSchemaValidator implements InputProcessor, OutputProcesso
         if (!missing.isEmpty()) {
             return ProcessingResult.reject("Missing required fields: " + missing);
         }
-        return ProcessingResult.pass(payload);
+        return ProcessingResult.pass(content);
     }
 
     // ── Internal ──────────────────────────────────────────────────────────────

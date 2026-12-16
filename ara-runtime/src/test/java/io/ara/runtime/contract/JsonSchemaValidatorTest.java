@@ -52,6 +52,21 @@ class JsonSchemaValidatorTest {
         assertEquals(payload, assertInstanceOf(ProcessingResult.Pass.class, r).value());
     }
 
+    /**
+     * A markdown-fenced answer is judged on its content, and passes on without the fence — on a
+     * repair turn the native output schema is off, and the model fences its JSON more often there.
+     */
+    @Test
+    void aFencedAnswer_isJudgedOnItsContent_andPassedOnWithoutTheFence() {
+        String answer = """
+                ```json
+                {"id":"ORD-1","status":"OPEN","placed":"2026-10-03","items":[{"sku":"ABC","price":9.5}]}
+                ```""";
+        String bare = """
+                {"id":"ORD-1","status":"OPEN","placed":"2026-10-03","items":[{"sku":"ABC","price":9.5}]}""";
+        assertEquals(bare, assertInstanceOf(ProcessingResult.Pass.class, ORDER.process(answer)).value());
+    }
+
     @Test
     void nestedTypeMismatch_isRejectedWithItsPath() {
         String reason = reject(ORDER, """
