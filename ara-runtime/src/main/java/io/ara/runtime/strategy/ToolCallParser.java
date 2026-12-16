@@ -113,9 +113,15 @@ public final class ToolCallParser {
         // preserving the original priority order across the same candidate list.
         // No try/catch here: parseToolCallJson never throws — it catches internally
         // and reports failure as the "unknown" sentinel this loop already skips.
+        // A candidate keyed only by "name" must also carry "arguments": a tool call always
+        // names what to call and with what, while any domain JSON with a "name" field of its
+        // own (a transcribed identity card, a person record) must not become a tool call to
+        // that name — the same collision decideNormal guards for tool-less agents, which
+        // fires the same way on agents that do have tools.
         for (String key : INLINE_TOOL_FIELDS) {
+            boolean requiresArguments = "\"name\"".equals(key);
             for (String json : candidates) {
-                if (json.contains(key)) {
+                if (json.contains(key) && (!requiresArguments || json.contains("\"arguments\""))) {
                     ToolCallRequest tcr = parseToolCallJson(json);
                     if (!"unknown".equals(tcr.toolId())) return Optional.of(tcr);
                 }

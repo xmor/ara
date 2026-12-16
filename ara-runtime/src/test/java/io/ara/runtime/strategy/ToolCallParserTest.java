@@ -26,6 +26,20 @@ class ToolCallParserTest {
         assertEquals("{\"tz\":\"UTC\"}", parsed.argumentJson());
     }
 
+    /**
+     * A domain JSON that happens to carry a "name" field is not a tool call: an agent that transcribes
+     * identity cards answers {"name": "LEONARDO", ...}, and the inline heuristic must read that as data,
+     * not as a call to a tool called LEONARDO. A "name" keyed call is recognised only with "arguments".
+     */
+    @Test
+    void aNameKeyedJsonWithoutArguments_isData_notAToolCall() {
+        String transcription = "{\"surname\":\"BRUNACCI\",\"name\":\"LEONARDO\",\"date_of_birth\":\"1973-05-25\"}";
+
+        assertEquals(java.util.Optional.empty(), ToolCallParser.extractInline(transcription));
+        assertEquals(java.util.Optional.empty(), ToolCallParser.extractInline(
+                "Answer: " + transcription));
+    }
+
     @Test
     void missingArgumentsBecomesEmptyObject() {
         ToolCallParser.ToolCallRequest parsed = ToolCallParser.extractNameAndArgs(NO_ARGS_JSON);
