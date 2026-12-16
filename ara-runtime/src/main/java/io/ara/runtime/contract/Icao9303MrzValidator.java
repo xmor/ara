@@ -40,14 +40,28 @@ import io.ara.core.agent.processor.ProcessingResult;
  * digit. A failed MRZ is not decoded: one of its covered fields is wrong, and which character is
  * unknown.
  *
- * <h2>Why it reports instead of rejecting</h2>
- * <p>Discarded: rejecting the answer, so that {@code outputRepairAttempts} asks the model to read
- * again. On a real scan that never helped: a model at temperature 0, given the same image, gives the same reading
- * every time, so all the repair attempts failed alike and the task ended with no answer at all,
- * correct fields included. The misreading is a fact about the scan, not about the answer's form,
- * so it belongs in the answer, where the caller can accept the document, discard it or send it to
- * a person. Only an answer that is not a JSON object is rejected, since there is nothing to add
- * the outcome to. A markdown fence around the object is tolerated and dropped.
+ * <h2>Report or reject</h2>
+ * <p>Two behaviours, chosen per instance. Both keep the outcome in the answer under
+ * {@code mrz_check}; they differ when the check digits of covered fields do not match.
+ *
+ * <p><b>Reporting</b> (the default of the no-arg constructor) answers with the outcome in it and
+ * nothing more. It exists because rejecting was tried and, when the only repair was reading the
+ * <em>same</em> image again, it never helped: a model at temperature 0 gives the same reading every
+ * time, so all the repair attempts failed alike and the task ended with no answer at all, correct
+ * fields included. The misreading is a fact about the scan, not about the answer's form, so it
+ * belongs in the answer, where the caller can accept the document, discard it or send it to a
+ * person. Only an answer that is not a JSON object is rejected, since there is nothing to add the
+ * outcome to. A markdown fence around the object is tolerated and dropped.
+ *
+ * <p><b>Rejecting</b> (see {@link #rejecting()}) turns a check-digit failure of covered fields into
+ * a rejection, which opens a repair attempt when the contract allows one. It is only usable where a
+ * repair can change the input the model reads from — an agent with a zoom tool over the original
+ * document ({@code zoom_region}) — because that is the one thing that changes a misreading: the
+ * same image read again does not. The rejection reason never tells the model to adopt an MRZ value:
+ * it orders a re-read of the printed field at higher resolution, so the value that comes back is
+ * still a transcription of the visual zone, read better. A run whose repair answers identically
+ * still ends as a violation, with no content — the price of the strict behaviour, acceptable where
+ * a wrong expiry date or document number costs more than a lost transcription.
  *
  * <p>Language models miscount long runs of {@code <}, so a row of the wrong length is repaired
  * by resizing its filler run; like every correction, it reaches the answer only if the check passes.
@@ -77,6 +91,30 @@ public final class Icao9303MrzValidator implements OutputProcessor {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int[] WEIGHTS = {7, 3, 1};
+
+    /** Whether a check-digit failure of covered fields rejects the answer (see {@link #rejecting()}). */
+    private final boolean rejectOnCoveredFieldFailure;
+
+    /** Reports the outcome in the answer; a check-digit failure does not reject it. */
+    public Icao9303MrzValidator() {
+        this(false);
+    }
+
+    private Icao9303MrzValidator(boolean rejectOnCoveredFieldFailure) {
+        this.rejectOnCoveredFieldFailure = rejectOnCoveredFieldFailure;
+    }
+
+    /**
+     * An instance whose check-digit failure on covered fields (document number, dates, composite,
+     * personal number) rejects the answer, opening a repair attempt when the contract allows one.
+     * The rejection reason orders a re-read of the printed field through the zoom tool the agent
+     * must have for this to help; without one the repair answers identically and the run ends as a
+     * violation, with no content. Use it only for agents whose repair can change what the model
+     * reads from.
+     */
+    public static Icao9303MrzValidator rejecting() {
+        return new Icao9303MrzValidator(true);
+    }
 
     @Override
     public ProcessingResult process(String content) {
@@ -123,8 +161,28 @@ public final class Icao9303MrzValidator implements OutputProcessor {
         } else {
             ArrayNode fields = outcome.put("status", "failed").putArray("fields");
             failed.forEach(fields::add);
+            if (rejectOnCoveredFieldFailure) {
+                return ProcessingResult.reject(rejectionReason(failed));
+            }
         }
         return ProcessingResult.pass(root.toString());
+    }
+
+    /**
+     * Why the answer was rejected: the fields whose check digits do not match, and the one action
+     * that can change a misreading — re-reading the printed field at a higher resolution, never
+     * adopting the MRZ value. The model cannot see this instance's outcome; this reason is the
+     * only instruction it gets, so it names both readings it must reconcile and the tool to call.
+     */
+    private static String rejectionReason(List<String> failed) {
+        return "the MRZ rows you transcribed are not self-consistent: the ICAO 9303 check digits of "
+                + failed + " do not match, so at least one character was misread — in the MRZ rows or in the "
+                + "printed field, and the check digits cannot say which. Do not copy the MRZ value over the "
+                + "printed field. If the zoom_region tool is available to you and the document is a PDF, call it "
+                + "on the region of each failed printed field (date of birth and expiry date sit in the date row, "
+                + "the document number in its own row) and read the crop; then answer again, reporting what the "
+                + "zoomed crop prints. If zoom_region is not available, re-transcribe the failed printed fields "
+                + "from the images as carefully as you can, keeping the printed reading.";
     }
 
     /**

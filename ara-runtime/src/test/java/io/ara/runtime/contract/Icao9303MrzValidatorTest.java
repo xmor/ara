@@ -99,6 +99,45 @@ class Icao9303MrzValidatorTest {
         assertFalse(passed(new Icao9303MrzValidator().process("{\"mrz\": {\"present\": false}}")).has("mrz_fields"));
     }
 
+    /**
+     * The strict behaviour: on a check-digit failure of covered fields the answer is rejected, with a
+     * reason that orders a re-read of the printed field — never the adoption of the MRZ value.
+     */
+    @Test
+    void rejectingInstance_rejectsOnCoveredFieldFailure_withAReasonThatOrdersAReRead() {
+        ProcessingResult result = Icao9303MrzValidator.rejecting().process(
+                "{\"mrz\": {\"present\": true, \"lines\": [\"" + TD3_NAME + "\", \""
+                        + TD3_DATA.replace("740812", "740872") + "\"]}}");
+
+        assertTrue(result instanceof ProcessingResult.Reject, "a covered-field failure rejects: " + result);
+        String reason = ((ProcessingResult.Reject) result).reason();
+        assertTrue(reason.contains("check digits"), reason);
+        assertTrue(reason.contains("zoom_region"), "the reason names the tool that changes a misreading: " + reason);
+        assertTrue(reason.toLowerCase().contains("printed"), "the reason orders re-reading the print: " + reason);
+        assertFalse(reason.contains("use the MRZ value"), reason);
+    }
+
+    @Test
+    void rejectingInstance_stillPassesWhenTheCheckPasses_andReportsWhenTheShapeIsWrong() throws Exception {
+        String strictPayload = "{\"mrz\": {\"present\": true, \"lines\": [\"" + TD3_NAME + "\", \"" + TD3_DATA + "\"]}}";
+        assertTrue(Icao9303MrzValidator.rejecting().process(strictPayload) instanceof ProcessingResult.Pass,
+                "a passing check is answered with mrz_check: passed, strict or not");
+
+        ProcessingResult garbage = Icao9303MrzValidator.rejecting().process(
+                "{\"mrz\": {\"present\": true, \"lines\": [\"not an mrz at all!\"]}}");
+        assertTrue(garbage instanceof ProcessingResult.Pass,
+                "rows that are not an MRZ keep reporting — re-reading the print cannot fix a shape that was never one");
+        JsonNode answer = MAPPER.readTree(((ProcessingResult.Pass) garbage).value());
+        assertEquals("failed", status(answer));
+    }
+
+    @Test
+    void rejectingInstance_stillPassesAnAbsentMrz() throws Exception {
+        JsonNode answer = MAPPER.readTree(((ProcessingResult.Pass) Icao9303MrzValidator.rejecting()
+                .process("{\"mrz\": {\"present\": false}}")).value());
+        assertEquals("absent", status(answer));
+    }
+
     @Test
     void miscountedFillers_areRepaired_andTheRepairedRowsReturned() throws Exception {
         JsonNode answer = check("I<UTOD231458907<<<<<<<<<<<<<", "7408122F1204159UTO<<<<<<<<<<<<<6",
