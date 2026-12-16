@@ -118,17 +118,27 @@ class Icao9303MrzValidatorTest {
     }
 
     @Test
-    void rejectingInstance_stillPassesWhenTheCheckPasses_andReportsWhenTheShapeIsWrong() throws Exception {
+    void rejectingInstance_stillPassesWhenTheCheckPasses_andRejectsGarbageRowsOfAPresentMrz() throws Exception {
         String strictPayload = "{\"mrz\": {\"present\": true, \"lines\": [\"" + TD3_NAME + "\", \"" + TD3_DATA + "\"]}}";
         assertTrue(Icao9303MrzValidator.rejecting().process(strictPayload) instanceof ProcessingResult.Pass,
                 "a passing check is answered with mrz_check: passed, strict or not");
 
         ProcessingResult garbage = Icao9303MrzValidator.rejecting().process(
                 "{\"mrz\": {\"present\": true, \"lines\": [\"not an mrz at all!\"]}}");
-        assertTrue(garbage instanceof ProcessingResult.Pass,
-                "rows that are not an MRZ keep reporting — re-reading the print cannot fix a shape that was never one");
-        JsonNode answer = MAPPER.readTree(((ProcessingResult.Pass) garbage).value());
-        assertEquals("failed", status(answer));
+        assertTrue(garbage instanceof ProcessingResult.Reject,
+                "mis-shaped rows of an MRZ the model says is present are a misreading zoom can fix");
+        String reason = ((ProcessingResult.Reject) garbage).reason();
+        assertTrue(reason.contains("zoom_region"), reason);
+    }
+
+    @Test
+    void rejectingInstance_reportsGarbageRowsWhenTheModelSaysThereIsNoMrz() throws Exception {
+        // present: false is the old-card / no-MRZ case: there is no zone to re-read, and the rows
+        // the model may have jotted down are not checked at all — the outcome stays absent.
+        ProcessingResult result = Icao9303MrzValidator.rejecting().process(
+                "{\"mrz\": {\"present\": false, \"lines\": [\"not an mrz at all!\"]}}");
+        assertTrue(result instanceof ProcessingResult.Pass);
+        assertEquals("absent", status(MAPPER.readTree(((ProcessingResult.Pass) result).value())));
     }
 
     @Test

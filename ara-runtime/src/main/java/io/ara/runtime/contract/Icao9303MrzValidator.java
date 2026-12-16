@@ -142,6 +142,9 @@ public final class Icao9303MrzValidator implements OutputProcessor {
         String problem = shapeProblem(rows, read);
         if (problem != null) {
             outcome.put("status", "failed").put("reason", problem);
+            if (rejectOnCoveredFieldFailure && mrz.path("present").asBoolean(false)) {
+                return ProcessingResult.reject(shapeRejectionReason());
+            }
             return ProcessingResult.pass(root.toString());
         }
         rows = Icao9303MrzNormalizer.byPosition(rows, corrections);
@@ -183,6 +186,20 @@ public final class Icao9303MrzValidator implements OutputProcessor {
                 + "the document number in its own row) and read the crop; then answer again, reporting what the "
                 + "zoomed crop prints. If zoom_region is not available, re-transcribe the failed printed fields "
                 + "from the images as carefully as you can, keeping the printed reading.";
+    }
+
+    /**
+     * The rejection when the rows are not even MRZ-shaped: one zoom on the MRZ zone replaces the
+     * whole transcription, and the check digits that the shape would carry do the rest. Also here
+     * the reason orders a re-read of the print, never a value taken from anywhere else.
+     */
+    private static String shapeRejectionReason() {
+        return "the MRZ rows you transcribed have the wrong shape (an ICAO 9303 MRZ is 3 rows of 30, "
+                + "2 of 36 or 2 of 44 characters), so the zone was misread — possibly because the rows were too "
+                + "small to read. If the zoom_region tool is available to you and the document is a PDF, call it "
+                + "on the region of the MRZ zone (the strip of monospaced characters, usually the lower part of "
+                + "the card), read the rows from the crop, and answer again. If zoom_region is not available, "
+                + "re-transcribe the MRZ rows from the images as carefully as you can, counting their characters.";
     }
 
     /**
