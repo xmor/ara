@@ -91,7 +91,7 @@ class ZoomRegionRunTest {
     @Test
     void theModelZoomsARegionOfItsOwnDocument_andSeesTheCrop() throws Exception {
         MediaStore store = MediaStore.inMemory();
-        MediaRef doc = store.put("card.pdf", "application/pdf", pdfWithInk());
+        MediaRef doc = store.put("document.pdf", "application/pdf", pdfWithInk());
         Recording llm = new Recording(ScriptedLlmClient.script()
                 .thenToolCall("zoom_region",
                         "{\"media_id\":\"" + doc.shortId() + "\",\"page\":0,\"x1\":0.2,\"y1\":0.4,\"x2\":0.6,\"y2\":0.6}")
@@ -101,13 +101,13 @@ class ZoomRegionRunTest {
             AgentResponse response = agent.execute(AgentTask.of("read the date", List.of(doc)));
 
             assertTrue(response.isSuccess(), () -> String.valueOf(response.failureReason()));
-            LlmMessage shown = observation(llm.calls.get(1), "Zoomed card").orElseThrow(
+            LlmMessage shown = observation(llm.calls.get(1), "Zoomed document").orElseThrow(
                     () -> new AssertionError(llm.calls.get(1).toString()));
             // The crop reaches the model as an image, not only as a line naming it. The name carries the
             // base name as the tool built it: PdfAsImagesLlmClient is not in the loop here (the model is
             // scripted, no real provider), so the tool names the crop after the document, extension stripped.
             assertEquals(1, shown.media().size(), "the crop must be placed in front of the model");
-            assertEquals("card - page 1 zoom.png", shown.media().get(0).name());
+            assertEquals("document - page 1 zoom.png", shown.media().get(0).name());
             assertFalse(shown.media().get(0).isExternal(), "the crop is in the store, not a stranger's uri");
         }
     }

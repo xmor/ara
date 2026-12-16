@@ -93,7 +93,7 @@ class ZoomRegionToolTest {
     void aZoomedRegionCarriesMoreInkThanTheSameCropOfTheLowResolutionPage() throws Exception {
         byte[] pdf = pdfWithBar(200, 400, 100, 2);
         MediaStore store = MediaStore.inMemory();
-        MediaRef pdfRef = store.put("card.pdf", "application/pdf", pdf);
+        MediaRef pdfRef = store.put("document.pdf", "application/pdf", pdf);
         ZoomRegionTool t = new ZoomRegionTool();
         MediaAccess access = new SessionMediaAccess(store, List.of(pdfRef));
         AgentTask task = AgentTask.of("zoom").withRunContext(
@@ -123,7 +123,7 @@ class ZoomRegionToolTest {
     void theZoomedImageHasTheRegionAlone_notTheWholePage() throws Exception {
         byte[] pdf = pdfWithBar(200, 400, 100, 2);
         MediaStore store = MediaStore.inMemory();
-        MediaRef pdfRef = store.put("card.pdf", "application/pdf", pdf);
+        MediaRef pdfRef = store.put("document.pdf", "application/pdf", pdf);
         ZoomRegionTool t = new ZoomRegionTool();
         MediaAccess access = new SessionMediaAccess(store, List.of(pdfRef));
         AgentTask task = AgentTask.of("zoom").withRunContext(
@@ -135,11 +135,89 @@ class ZoomRegionToolTest {
 
         assertTrue(out.isSuccess(), out.content());
         java.awt.image.BufferedImage zoomed = ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(0))));
-        // The region is 40% x 20% of an A4 page: at 400 DPI (the zoom resolution) it is a landscape crop
-        // of 1322x936 px — far smaller in ink than the page, though the pixel cap on the region's longest
-        // side can put a 40%-wide crop above 1000 px.
-        assertTrue(zoomed.getWidth() < 1400, "not the whole page: " + zoomed.getWidth());
-        assertTrue(zoomed.getWidth() > zoomed.getHeight(), "the region asked is landscape");
+        // The region is 40% x 20% of an A4 page (238 x 168 pt): drawn so its longest side is the cap, it is
+        // 1600 px wide at 484 DPI — the whole page at that scale would be 4000 px.
+        assertEquals(ZoomRegionTool.MAX_SIDE_PX, zoomed.getWidth(), "the longest side fills the cap");
+        assertEquals(1132, zoomed.getHeight(), 2, "the region's proportions");
+        assertTrue(out.content().contains("at 484 DPI"), out.content());
+    }
+
+    @Test
+    void aNarrowerRegion_isDrawnLarger_upToTheHighestResolution() throws Exception {
+        byte[] pdf = pdfWithBar(200, 400, 100, 2);
+        MediaStore store = MediaStore.inMemory();
+        MediaRef pdfRef = store.put("document.pdf", "application/pdf", pdf);
+        AgentTask task = AgentTask.of("zoom").withRunContext(io.ara.core.agent.RunContext.empty()
+                .withOpaque(io.ara.core.agent.RunContext.MEDIA_ACCESS_KEY, new SessionMediaAccess(store, List.of(pdfRef))));
+
+        // 20% x 10%: 119 pt wide, drawn at 968 DPI to fill the cap.
+        ToolResult band = new ZoomRegionTool().execute("""
+                {"media_id":"%s","page":0,"x1":0.3,"y1":0.45,"x2":0.5,"y2":0.55}""".formatted(pdfRef.shortId()), task);
+        // 5% x 2%: 30 pt wide, which would need 3870 DPI to fill the cap: drawn at the highest resolution instead.
+        ToolResult line = new ZoomRegionTool().execute("""
+                {"media_id":"%s","page":0,"x1":0.35,"y1":0.47,"x2":0.40,"y2":0.49}""".formatted(pdfRef.shortId()), task);
+
+        assertTrue(band.content().contains("at 968 DPI"), band.content());
+        assertTrue(line.content().contains("at 1200 DPI"), line.content());
+        java.awt.image.BufferedImage lineImage = ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, line.media().get(0))));
+        assertEquals(496, lineImage.getWidth(), 2, "30 pt at 1200 DPI");
+    }
+
+    @Test
+    void theInkLandsWhereItIsOnThePage_soTheRegionIsTheOneAsked() throws Exception {
+        // A bar from x=200 to x=300 pt, 400 pt above the bottom of an A4 page (842 pt): 442 pt from the top.
+        byte[] pdf = pdfWithBar(200, 400, 100, 4);
+        MediaStore store = MediaStore.inMemory();
+        MediaRef pdfRef = store.put("document.pdf", "application/pdf", pdf);
+        AgentTask task = AgentTask.of("zoom").withRunContext(io.ara.core.agent.RunContext.empty()
+                .withOpaque(io.ara.core.agent.RunContext.MEDIA_ACCESS_KEY, new SessionMediaAccess(store, List.of(pdfRef))));
+
+        // x 0.2–0.6 is 119–357 pt; y 0.4–0.6 from the top is 337–505 pt.
+        ToolResult out = new ZoomRegionTool().execute("""
+                {"media_id":"%s","page":0,"x1":0.2,"y1":0.4,"x2":0.6,"y2":0.6}""".formatted(pdfRef.shortId()), task);
+
+        java.awt.image.BufferedImage image = ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(0))));
+        int minX = Integer.MAX_VALUE, maxX = -1, minY = Integer.MAX_VALUE, maxY = -1;
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                if ((image.getRGB(x, y) & 0xFF) < 128) {
+                    minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+                }
+            }
+        }
+        double w = image.getWidth(), h = image.getHeight();
+        assertEquals((200 - 119.06) / 238.11, minX / w, 0.01, "left end of the bar");
+        assertEquals((300 - 119.06) / 238.11, maxX / w, 0.01, "right end of the bar");
+        assertEquals((442 - 336.76) / 168.38, (minY + maxY) / 2.0 / h, 0.01, "height of the bar");
+    }
+
+    @Test
+    void aRotatedPage_isZoomedAsTheModelSawIt() throws Exception {
+        byte[] pdf;
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage(PDRectangle.A4);
+            page.setRotation(90);
+            doc.addPage(page);
+            try (PDPageContentStream content = new PDPageContentStream(doc, page)) {
+                content.addRect(0, 0, 300, 421);
+                content.fill();
+            }
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            doc.save(bytes);
+            pdf = bytes.toByteArray();
+        }
+        MediaStore store = MediaStore.inMemory();
+        MediaRef pdfRef = store.put("turned.pdf", "application/pdf", pdf);
+        AgentTask task = AgentTask.of("zoom").withRunContext(io.ara.core.agent.RunContext.empty()
+                .withOpaque(io.ara.core.agent.RunContext.MEDIA_ACCESS_KEY, new SessionMediaAccess(store, List.of(pdfRef))));
+
+        ToolResult out = new ZoomRegionTool().execute("""
+                {"media_id":"%s","page":0,"x1":0.0,"y1":0.0,"x2":0.5,"y2":0.5}""".formatted(pdfRef.shortId()), task);
+
+        assertTrue(out.isSuccess(), out.content());
+        java.awt.image.BufferedImage image = ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(0))));
+        assertTrue(image.getWidth() > image.getHeight(), "a quarter turn shows the portrait page as landscape");
+        assertTrue(darkPixels(zoomBytesOf(store, out.media().get(0))) > 0, "the filled corner is in the region");
     }
 
     // ── Images are cropped, and the note says no detail is added ──────────────────────────────────────
@@ -210,7 +288,7 @@ class ZoomRegionToolTest {
     void aPageBeyondTheLast_isRefusedWithThePageCount() throws Exception {
         byte[] pdf = pdfWithBar(200, 400, 100, 2);
         MediaStore store = MediaStore.inMemory();
-        MediaRef pdfRef = store.put("card.pdf", "application/pdf", pdf);
+        MediaRef pdfRef = store.put("document.pdf", "application/pdf", pdf);
         ZoomRegionTool t = new ZoomRegionTool();
         MediaAccess access = new SessionMediaAccess(store, List.of(pdfRef));
         AgentTask task = AgentTask.of("zoom").withRunContext(
@@ -228,7 +306,7 @@ class ZoomRegionToolTest {
     void aNegativePage_isRefusedNotWrapped() throws Exception {
         byte[] pdf = pdfWithBar(200, 400, 100, 2);
         MediaStore store = MediaStore.inMemory();
-        MediaRef pdfRef = store.put("card.pdf", "application/pdf", pdf);
+        MediaRef pdfRef = store.put("document.pdf", "application/pdf", pdf);
         ZoomRegionTool t = new ZoomRegionTool();
         MediaAccess access = new SessionMediaAccess(store, List.of(pdfRef));
         AgentTask task = AgentTask.of("zoom").withRunContext(
@@ -246,7 +324,7 @@ class ZoomRegionToolTest {
     void aTinyRegion_isRefusedWithTheReason() throws Exception {
         byte[] pdf = pdfWithBar(200, 400, 100, 2);
         MediaStore store = MediaStore.inMemory();
-        MediaRef pdfRef = store.put("card.pdf", "application/pdf", pdf);
+        MediaRef pdfRef = store.put("document.pdf", "application/pdf", pdf);
         ZoomRegionTool t = new ZoomRegionTool();
         MediaAccess access = new SessionMediaAccess(store, List.of(pdfRef));
         AgentTask task = AgentTask.of("zoom").withRunContext(

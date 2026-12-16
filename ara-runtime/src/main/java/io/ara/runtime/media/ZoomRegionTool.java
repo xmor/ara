@@ -9,6 +9,7 @@ import io.ara.core.tool.AraTool;
 import io.ara.core.tool.ToolResult;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.rendering.ImageType;
 import org.apache.pdfbox.rendering.PDFRenderer;
@@ -32,19 +33,20 @@ import javax.imageio.ImageIO;
  *
  * <h2>Why a tool and not a repair step</h2>
  * <p>A page rendered for a vision model is drawn at {@link PdfPages#DEFAULT_DPI}: small printed characters
- * (a date in dot-matrix embossing, a serial number) can be misread at that scale, and asking the model to
- * read the same image again changes nothing — at temperature 0 it gives the same reading, which is why the
- * {@code Icao9303MrzValidator} reports a mismatch instead of trying to repair it. What does change the
- * reading is a <em>different image</em>: the same region drawn from the original PDF at several times the
- * resolution. This tool produces that image on demand, inside the agent's own loop: the model — or a prompt
- * rule driven by a validator report — decides when a field deserves a closer look, calls the tool, and reads
- * the crop it gets back. The value it then reports still comes from the printed (visual) zone, read better:
- * nothing is ever corrected from another source, which keeps the rule that a checker compares readings while
- * the answer transcribes the document.
+ * can be misread at that scale, and asking the model to read the same image again changes nothing — at
+ * temperature 0 it gives the same reading. What does change the reading is a <em>different image</em>: the
+ * same region drawn from the original PDF at several times the resolution. This tool produces that image on
+ * demand, inside the agent's own loop: the model — or a rule of the agent's contract that rejected an answer —
+ * decides when a part of the document deserves a closer look, calls the tool, and reads the crop it gets back.
+ * What it then reports still comes from the document, read better: the tool returns an image, never a value.
  *
  * <h2>How it renders</h2>
- * <p>For a PDF the region is drawn from the original bytes with PDFBox, at up to {@link #ZOOM_DPI} —
- * not cropped out of the page the model saw, which would enlarge pixels without adding information. For an
+ * <p>For a PDF the region is drawn from the original bytes with PDFBox — not cropped out of the page the model
+ * saw, which would enlarge pixels without adding information — at the scale that makes the crop's longest side
+ * {@link #MAX_SIDE_PX}, up to {@link #MAX_ZOOM_DPI}. So a narrower region is drawn larger: a model that narrows
+ * its region after a first zoom gets bigger characters, which is the point of narrowing. An image placed small
+ * on its page holds more detail than a fixed resolution would draw: an image of 600 ppi rendered at 400 DPI loses
+ * a third of its pixels exactly where the characters are smallest. For an
  * image there is no original to re-render: the region is cropped from the bitmap itself, which frames it
  * (the model sees it alone, larger on screen) but adds no detail; the result says so. Regions are fractions
  * of the page as the model saw it (0 the left or top edge, 1 the right or bottom), matching the coordinate
@@ -73,8 +75,12 @@ public final class ZoomRegionTool implements AraTool {
 
     public static final String TOOL_ID = "zoom_region";
 
-    /** The resolution the crop is drawn at, unless the side cap lowers it: 4 to 8 times a 50–100 DPI page image. */
-    public static final float ZOOM_DPI = 400f;
+    /**
+     * The highest resolution a crop is drawn at: twice the 600 ppi a high-resolution image placed in a page can
+     * carry, so its characters come out large; beyond it a smaller region would only enlarge pixels that carry
+     * nothing more.
+     */
+    public static final float MAX_ZOOM_DPI = 1200f;
     /** The longest side of the crop, in pixels: above what a vision model keeps of an image, bounded tokens. */
     public static final int MAX_SIDE_PX = 1600;
     /** How long the render of one page may take — the same per-document budget as {@link PdfPages#DEFAULT_TIMEOUT}. */
@@ -189,7 +195,10 @@ public final class ZoomRegionTool implements AraTool {
     /** One zoomed crop: its encoded PNG bytes, its name and what the result line says about it. */
     private record Crop(String name, byte[] bytes, String note) { }
 
-    /** Draws the region of page {@code pageArg} (0-based) of a PDF at up to {@link #ZOOM_DPI}. */
+    /** A drawn region and the resolution it was drawn at. */
+    private record Drawn(byte[] png, int dpi) { }
+
+    /** Draws the region of page {@code pageArg} (0-based) of a PDF, at up to {@link #MAX_ZOOM_DPI}. */
     private Crop renderPdf(String documentName, byte[] pdf, Region region, JsonNode pageArg) throws IOException {
         if (pageArg != null && !pageArg.isNull() && (!pageArg.isInt() || pageArg.asInt() < 0)) {
             throw new IllegalArgumentException("Invalid arguments: 'page' must be a page number starting at 0");
@@ -197,27 +206,26 @@ public final class ZoomRegionTool implements AraTool {
         int page = pageArg == null || pageArg.isNull() ? 0 : pageArg.asInt();
         String base = baseName(documentName);
         String label = base + " - page " + (page + 1) + " zoom.png";
-        byte[] png;
+        Drawn drawn;
         try {
-            png = render(pdf, page, region);
+            drawn = render(pdf, page, region);
         } catch (IOException e) {
             throw new IOException(e.getMessage().startsWith("page ") ? "cannot zoom " + base + ": " + e.getMessage() : e.getMessage(), e);
         }
-        BufferedImage image = ImageIO.read(new ByteArrayInputStream(png));
-        String note = "Zoomed " + base + " page " + (page + 1) + " at " + Math.round(ZOOM_DPI) + " DPI: "
+        BufferedImage image = ImageIO.read(new ByteArrayInputStream(drawn.png()));
+        String note = "Zoomed " + base + " page " + (page + 1) + " at " + drawn.dpi() + " DPI: "
                 + image.getWidth() + "x" + image.getHeight() + " px. Read it and report what it prints.";
-        return new Crop(label, png, note);
+        return new Crop(label, drawn.png(), note);
     }
 
     /**
-     * Renders one page of a PDF and cuts the region out, under {@link #TIMEOUT} like a full-document render.
-     * The page is drawn whole at the region's scale (PDFBox has no region render), the scale chosen so the
-     * crop's longest side reaches the cap first: small regions are therefore drawn sharper than the cap alone
-     * would suggest, never blurrier.
+     * Draws the region of one page of a PDF, under {@link #TIMEOUT} like a full-document render, at the scale that
+     * brings the crop's longest side to {@link #MAX_SIDE_PX}, bounded by {@link #MAX_ZOOM_DPI}: a smaller region is
+     * drawn at a higher resolution, never at a lower one.
      */
-    private static byte[] render(byte[] pdf, int page, Region region) throws IOException {
+    private static Drawn render(byte[] pdf, int page, Region region) throws IOException {
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            Future<byte[]> job = executor.submit(() -> draw(pdf, page, region));
+            Future<Drawn> job = executor.submit(() -> draw(pdf, page, region));
             try {
                 return job.get(TIMEOUT.toNanos(), TimeUnit.NANOSECONDS);
             } catch (TimeoutException e) {
@@ -235,7 +243,7 @@ public final class ZoomRegionTool implements AraTool {
         }
     }
 
-    private static byte[] draw(byte[] pdf, int page, Region region) throws IOException {
+    private static Drawn draw(byte[] pdf, int page, Region region) throws IOException {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             if (doc.getNumberOfPages() == 0) {
                 throw new IOException("the PDF has no pages");
@@ -246,37 +254,63 @@ public final class ZoomRegionTool implements AraTool {
             PDFRenderer renderer = new PDFRenderer(doc);
             // Subsampling like PdfPages: a scan is a big image drawn small, decode it at the size it is drawn.
             renderer.setSubsamplingAllowed(true);
-            PDRectangle box = doc.getPage(page).getCropBox();
-            // The scale the zoom DPI wishes, lowered twice: once so the crop's longest side fits the cap
-            // (the crop is what the model sees), once so the whole page buffer stays bounded (the page is
-            // drawn whole even though only the region is kept).
-            float longestRegionPt = Math.max(box.getWidth() * (float) (region.x2() - region.x1()),
-                    box.getHeight() * (float) (region.y2() - region.y1()));
-            float scale = Math.min(ZOOM_DPI / 72f, longestRegionPt > 0 ? MAX_SIDE_PX / longestRegionPt : ZOOM_DPI / 72f);
-            float longestPagePt = Math.max(box.getWidth(), box.getHeight());
-            if (longestPagePt > 0) {
-                scale = Math.min(scale, MAX_PAGE_SIDE_PX / longestPagePt);
+            PDPage pdPage = doc.getPage(page);
+            PDRectangle box = pdPage.getCropBox();
+            int rotation = Math.floorMod(pdPage.getRotation(), 360);
+            boolean upright = rotation == 0;
+            // The region's sides in points, in the orientation the model saw the page (a quarter turn swaps them).
+            float shownWidthPt = rotation % 180 == 0 ? box.getWidth() : box.getHeight();
+            float shownHeightPt = rotation % 180 == 0 ? box.getHeight() : box.getWidth();
+            float longestRegionPt = Math.max(shownWidthPt * (float) (region.x2() - region.x1()),
+                    shownHeightPt * (float) (region.y2() - region.y1()));
+            float scale = longestRegionPt > 0
+                    ? Math.min(MAX_ZOOM_DPI / 72f, MAX_SIDE_PX / longestRegionPt) : MAX_ZOOM_DPI / 72f;
+            BufferedImage crop;
+            if (upright) {
+                // Only the region is drawn: the crop box narrowed to it (PDFBox draws the crop box), so the scale
+                // costs the region's pixels, not a whole page's — a whole page at the highest resolution is hundreds of MB.
+                float left = box.getLowerLeftX() + box.getWidth() * (float) region.x1();
+                float right = box.getLowerLeftX() + box.getWidth() * (float) region.x2();
+                float top = box.getUpperRightY() - box.getHeight() * (float) region.y1();
+                float bottom = box.getUpperRightY() - box.getHeight() * (float) region.y2();
+                pdPage.setCropBox(new PDRectangle(left, bottom, right - left, top - bottom));
+                crop = drawPage(renderer, page, scale);
+                checkSize(page, crop.getWidth(), crop.getHeight());
+            } else {
+                // A rotated page: the region is cut out of the whole page drawn as the model saw it, the scale
+                // lowered so that page stays bounded.
+                float longestPagePt = Math.max(box.getWidth(), box.getHeight());
+                if (longestPagePt > 0) {
+                    scale = Math.min(scale, MAX_PAGE_SIDE_PX / longestPagePt);
+                }
+                BufferedImage full = drawPage(renderer, page, scale);
+                int x1 = pixel(region.x1(), full.getWidth());
+                int y1 = pixel(region.y1(), full.getHeight());
+                int x2 = pixel(region.x2(), full.getWidth());
+                int y2 = pixel(region.y2(), full.getHeight());
+                checkSize(page, x2 - x1, y2 - y1);
+                crop = full.getSubimage(x1, y1, x2 - x1, y2 - y1);
             }
-            BufferedImage full;
-            try {
-                full = renderer.renderImage(page, scale, ImageType.RGB);
-            } catch (IOException | RuntimeException e) {
-                throw new IOException("page " + (page + 1) + ": " + explain(e), e);
-            }
-            int x1 = pixel(region.x1(), full.getWidth());
-            int y1 = pixel(region.y1(), full.getHeight());
-            int x2 = pixel(region.x2(), full.getWidth());
-            int y2 = pixel(region.y2(), full.getHeight());
-            if (x2 - x1 < MIN_SIDE_PX || y2 - y1 < MIN_SIDE_PX) {
-                throw new IOException("page " + (page + 1) + ": the region is " + (x2 - x1) + "x" + (y2 - y1)
-                        + " px at this scale; widen it");
-            }
-            BufferedImage crop = full.getSubimage(x1, y1, x2 - x1, y2 - y1);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             if (!ImageIO.write(crop, "png", out)) {
                 throw new IOException("no PNG writer is available to zoom page " + (page + 1));
             }
-            return out.toByteArray();
+            return new Drawn(out.toByteArray(), Math.round(scale * 72f));
+        }
+    }
+
+    private static BufferedImage drawPage(PDFRenderer renderer, int page, float scale) throws IOException {
+        try {
+            return renderer.renderImage(page, scale, ImageType.RGB);
+        } catch (IOException | RuntimeException e) {
+            throw new IOException("page " + (page + 1) + ": " + explain(e), e);
+        }
+    }
+
+    private static void checkSize(int page, int width, int height) throws IOException {
+        if (width < MIN_SIDE_PX || height < MIN_SIDE_PX) {
+            throw new IOException("page " + (page + 1) + ": the region is " + width + "x" + height
+                    + " px at this scale; widen it");
         }
     }
 
