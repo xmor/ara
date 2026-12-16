@@ -73,6 +73,9 @@ class AgentResponseViolationTest {
     void reject_oneArg_hasNoIssues_andTwoArgKeepsThem() {
         assertTrue(new ProcessingResult.Reject("why").issues().isEmpty());
         assertTrue(new ProcessingResult.Reject("why", null).issues().isEmpty());
+        assertNull(new ProcessingResult.Reject("why").fallback(), "no fallback unless asked: the task fails as before");
+        assertEquals("kept", ((ProcessingResult.Reject) ProcessingResult.rejectOrKeep("why", "kept")).fallback());
+        assertThrows(NullPointerException.class, () -> ProcessingResult.rejectOrKeep("why", null));
 
         ProcessingResult.Reject r = (ProcessingResult.Reject) ProcessingResult.reject("why",
                 List.of(new ProcessingResult.Issue("$", "m")));

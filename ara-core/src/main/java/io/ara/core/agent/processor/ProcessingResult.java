@@ -36,18 +36,32 @@ public sealed interface ProcessingResult
     /**
      * A rejection.
      *
-     * @param reason human-readable summary of why the payload was rejected
-     * @param issues the individual problems behind it, possibly empty; never {@code null}
+     * <p><b>A rejection with a fallback</b> asks for a repair but does not want the task to fail when none
+     * succeeds: when the contract's repair attempts are spent, or a repair returns the answer already rejected,
+     * {@code fallback} is passed on — to the next processors of the chain, as a {@link Pass} would be — instead of
+     * ending the task as a violation. It is for a check that can be helped by another attempt yet whose failure is a
+     * fact the caller wants to see in the answer rather than a reason to lose it: the fallback carries that fact
+     * (the check's outcome written into it). Without a fallback a rejection that survives the repairs fails the task,
+     * as always.
+     *
+     * @param reason   human-readable summary of why the payload was rejected
+     * @param issues   the individual problems behind it, possibly empty; never {@code null}
+     * @param fallback the value to pass on when no repair fixes the payload; {@code null} fails the task instead
      */
-    record Reject(String reason, List<Issue> issues) implements ProcessingResult {
+    record Reject(String reason, List<Issue> issues, String fallback) implements ProcessingResult {
 
         public Reject {
             issues = List.copyOf(Objects.requireNonNullElse(issues, List.of()));
         }
 
+        /** A rejection with no fallback — the shape before {@code fallback}. */
+        public Reject(String reason, List<Issue> issues) {
+            this(reason, issues, null);
+        }
+
         /** A rejection with a reason and no itemised issues — the shape before {@code issues}. */
         public Reject(String reason) {
-            this(reason, List.of());
+            this(reason, List.of(), null);
         }
     }
 
@@ -71,5 +85,10 @@ public sealed interface ProcessingResult
 
     static ProcessingResult reject(String reason, List<Issue> issues) {
         return new Reject(reason, issues);
+    }
+
+    /** A rejection that asks for a repair and, when none fixes the payload, passes {@code fallback} on (see {@link Reject}). */
+    static ProcessingResult rejectOrKeep(String reason, String fallback) {
+        return new Reject(reason, List.of(), Objects.requireNonNull(fallback, "fallback must not be null"));
     }
 }

@@ -95,20 +95,41 @@ final class ContractEnforcer {
             if (sameAnswer(response.content(), retry.content())) {
                 log.debug("Agent [{}] task [{}]: repair attempt {} returned the answer already rejected, "
                         + "no further attempt", inner.agentId().value(), task.taskId(), attempt);
-                return outputViolation(task, inner, total, start, processedOutput.rejectionReason()
-                        + " (repair stopped: attempt " + attempt + " returned the same answer)",
-                        processedOutput.issues());
+                return unrepaired(task, inner, contract, total, start, processedOutput, " (repair stopped: attempt "
+                        + attempt + " returned the same answer)");
             }
             response = retry;
             processedOutput = runChain(
                     response.content(), contract.outputProcessors(), OutputProcessor::process);
         }
         if (processedOutput.rejected()) {
-            return outputViolation(task, inner, total, start,
-                    processedOutput.rejectionReason(), processedOutput.issues());
+            return unrepaired(task, inner, contract, total, start, processedOutput, "");
         }
 
         return total.withContent(processedOutput.value());
+    }
+
+    /**
+     * The end of a rejection no repair fixed: the rejection's fallback, passed on through the rest of the output
+     * chain, when the processor gave one ({@link ProcessingResult.Reject}); a violation otherwise, or when a later
+     * processor rejects the fallback in turn.
+     */
+    private static AgentResponse unrepaired(AgentTask task, AraAgent inner, AgentContract contract,
+                                            AgentResponse total, Instant start, Processed<String> rejected,
+                                            String howTheRepairEnded) {
+        if (rejected.fallback() != null) {
+            List<OutputProcessor> rest = contract.outputProcessors()
+                    .subList(rejected.rejectedAt() + 1, contract.outputProcessors().size());
+            Processed<String> kept = runChain(rejected.fallback(), rest, OutputProcessor::process);
+            if (!kept.rejected()) {
+                log.info("Agent [{}] task [{}]: output still rejected after the repairs ({}); the processor's "
+                        + "fallback is kept", inner.agentId().value(), task.taskId(), rejected.rejectionReason());
+                return total.withContent(kept.value());
+            }
+            rejected = kept;
+        }
+        return outputViolation(task, inner, total, start, rejected.rejectionReason() + howTheRepairEnded,
+                rejected.issues());
     }
 
     /**
@@ -237,11 +258,11 @@ final class ContractEnforcer {
     private static <P> Processed<String> runChain(String value, List<P> processors,
                                                   BiFunction<P, String, ProcessingResult> invoker) {
         String current = value;
-        for (P processor : processors) {
-            switch (invoker.apply(processor, current)) {
+        for (int index = 0; index < processors.size(); index++) {
+            switch (invoker.apply(processors.get(index), current)) {
                 case ProcessingResult.Pass pass     -> current = pass.value();
                 case ProcessingResult.Reject reject -> {
-                    return Processed.rejected(reject.reason(), reject.issues());
+                    return Processed.rejected(reject.reason(), reject.issues(), reject.fallback(), index);
                 }
             }
         }
@@ -258,15 +279,18 @@ final class ContractEnforcer {
     }
 
     /**
-     * Outcome of a processor chain: either the threaded value, or the reason it was rejected
-     * and the itemised issues behind it (empty when the processor only gave a reason).
+     * Outcome of a processor chain: either the threaded value, or the reason it was rejected, the itemised issues
+     * behind it (empty when the processor only gave a reason), the processor's fallback ({@code null} when it gave
+     * none) and the position in the chain of the processor that rejected, where a kept fallback resumes.
      */
-    private record Processed<T>(T value, String rejectionReason, List<ProcessingResult.Issue> issues) {
+    private record Processed<T>(T value, String rejectionReason, List<ProcessingResult.Issue> issues,
+                                String fallback, int rejectedAt) {
         static <T> Processed<T> passed(T value) {
-            return new Processed<>(value, null, List.of());
+            return new Processed<>(value, null, List.of(), null, -1);
         }
-        static <T> Processed<T> rejected(String reason, List<ProcessingResult.Issue> issues) {
-            return new Processed<>(null, reason, issues);
+        static <T> Processed<T> rejected(String reason, List<ProcessingResult.Issue> issues, String fallback,
+                                         int rejectedAt) {
+            return new Processed<>(null, reason, issues, fallback, rejectedAt);
         }
         boolean rejected() { return rejectionReason != null; }
     }

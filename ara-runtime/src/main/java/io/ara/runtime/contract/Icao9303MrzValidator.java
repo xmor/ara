@@ -59,9 +59,17 @@ import io.ara.core.agent.processor.ProcessingResult;
  * document ({@code zoom_region}) — because that is the one thing that changes a misreading: the
  * same image read again does not. The rejection reason never tells the model to adopt an MRZ value:
  * it orders a re-read of the printed field at higher resolution, so the value that comes back is
- * still a transcription of the visual zone, read better. A run whose repair answers identically
- * still ends as a violation, with no content — the price of the strict behaviour, acceptable where
- * a wrong expiry date or document number costs more than a lost transcription.
+ * still a transcription of the visual zone, read better; and it orders the MRZ rows re-read one at a
+ * time and copied as printed, since a model shown a whole zone tends to rebuild rows from the fields
+ * it already read instead of copying them.
+ *
+ * <p>When no repair makes the check pass — the attempts are spent, or one returns the answer already
+ * rejected — the answer is not lost: the rejection carries, as its fallback, the answer with the failed
+ * outcome in it, the one the reporting behaviour gives, and the contract passes that on. A caller
+ * therefore always gets the fields that were read, with {@code mrz_check} saying which of them the check
+ * digits could not vouch for. An earlier version ended such a run as a violation with no content: on a
+ * document whose printed fields were read correctly and whose MRZ rows the model could not copy, every
+ * field was lost.
  *
  * <p>Language models miscount long runs of {@code <}, so a row of the wrong length is repaired
  * by resizing its filler run; like every correction, it reaches the answer only if the check passes.
@@ -107,12 +115,13 @@ public final class Icao9303MrzValidator implements OutputProcessor {
     /**
      * An instance whose check-digit failure on covered fields (document number, dates, composite,
      * personal number) rejects the answer, opening a repair attempt when the contract allows one.
-     * The rejection reason orders a re-read of the printed field through the zoom tool the agent
-     * must have for this to help; without one the repair answers identically and the run ends as a
-     * violation, with no content. Use it only for agents whose repair can change what the model
-     * reads from.
+     * The rejection reason orders a re-read of the printed field and of the MRZ rows through the zoom
+     * tool the agent must have for this to help; when no repair makes the check pass, the answer is kept
+     * with the failed outcome in it, as the reporting behaviour gives it. Use it only for agents whose
+     * repair can change what the model reads from: elsewhere it costs repair turns for the same result.
      */
     public static Icao9303MrzValidator rejecting() {
+        // The fallback each rejection carries is the reported answer: see the class description.
         return new Icao9303MrzValidator(true);
     }
 
@@ -143,7 +152,7 @@ public final class Icao9303MrzValidator implements OutputProcessor {
         if (problem != null) {
             outcome.put("status", "failed").put("reason", problem);
             if (rejectOnCoveredFieldFailure && mrz.path("present").asBoolean(false)) {
-                return ProcessingResult.reject(shapeRejectionReason());
+                return ProcessingResult.rejectOrKeep(shapeRejectionReason(), root.toString());
             }
             return ProcessingResult.pass(root.toString());
         }
@@ -165,7 +174,7 @@ public final class Icao9303MrzValidator implements OutputProcessor {
             ArrayNode fields = outcome.put("status", "failed").putArray("fields");
             failed.forEach(fields::add);
             if (rejectOnCoveredFieldFailure) {
-                return ProcessingResult.reject(rejectionReason(failed));
+                return ProcessingResult.rejectOrKeep(rejectionReason(failed), root.toString());
             }
         }
         return ProcessingResult.pass(root.toString());
@@ -181,12 +190,21 @@ public final class Icao9303MrzValidator implements OutputProcessor {
         return "the MRZ rows you transcribed are not self-consistent: the ICAO 9303 check digits of "
                 + failed + " do not match, so at least one character was misread — in the MRZ rows or in the "
                 + "printed field, and the check digits cannot say which. Do not copy the MRZ value over the "
-                + "printed field. If the zoom_region tool is available to you and the document is a PDF, call it "
+                + "printed field. If the zoom_region tool is available to you and the document is a PDF: call it "
                 + "on the region of each failed printed field (date of birth and expiry date sit in the date row, "
-                + "the document number in its own row) and read the crop; then answer again, reporting what the "
-                + "zoomed crop prints. If zoom_region is not available, re-transcribe the failed printed fields "
-                + "from the images as carefully as you can, keeping the printed reading.";
+                + "the document number in its own row) and read the crop; then call it on each MRZ row alone — a "
+                + "thin band holding one row — and copy that row character by character exactly as printed, "
+                + ROW_RULE + " Then answer again, reporting what the zoomed crops print. If zoom_region is not "
+                + "available, re-transcribe the failed printed fields and the MRZ rows from the images as "
+                + "carefully as you can, keeping the printed reading.";
     }
+
+    /**
+     * How a row must be copied, in every rejection: a model shown a whole MRZ zone tends to rebuild rows from the
+     * fields it has read (a document number where the name row is), so the count and the source are spelled out.
+     */
+    private static final String ROW_RULE = "never rebuilding it from the fields you read elsewhere: an ICAO 9303 MRZ "
+            + "has 3 rows of 30 characters, 2 of 36 or 2 of 44, and every '<' counts.";
 
     /**
      * The rejection when the rows are not even MRZ-shaped: one zoom on the MRZ zone replaces the
@@ -197,9 +215,10 @@ public final class Icao9303MrzValidator implements OutputProcessor {
         return "the MRZ rows you transcribed have the wrong shape (an ICAO 9303 MRZ is 3 rows of 30, "
                 + "2 of 36 or 2 of 44 characters), so the zone was misread — possibly because the rows were too "
                 + "small to read. If the zoom_region tool is available to you and the document is a PDF, call it "
-                + "on the region of the MRZ zone (the strip of monospaced characters, usually the lower part of "
-                + "the card), read the rows from the crop, and answer again. If zoom_region is not available, "
-                + "re-transcribe the MRZ rows from the images as carefully as you can, counting their characters.";
+                + "on each MRZ row alone (the strip of monospaced characters, usually the lower part of the "
+                + "document: a thin band holding one row) and copy that row character by character exactly as "
+                + "printed, " + ROW_RULE + " Then answer again. If zoom_region is not available, re-transcribe the "
+                + "MRZ rows from the images as carefully as you can, counting their characters.";
     }
 
     /**

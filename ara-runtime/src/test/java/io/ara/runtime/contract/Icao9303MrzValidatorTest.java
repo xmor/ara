@@ -115,6 +115,26 @@ class Icao9303MrzValidatorTest {
         assertTrue(reason.contains("zoom_region"), "the reason names the tool that changes a misreading: " + reason);
         assertTrue(reason.toLowerCase().contains("printed"), "the reason orders re-reading the print: " + reason);
         assertFalse(reason.contains("use the MRZ value"), reason);
+        assertTrue(reason.contains("each MRZ row alone") && reason.contains("never rebuilding it"),
+                "the rows are re-read one at a time and copied, not rebuilt: " + reason);
+    }
+
+    @Test
+    void rejectingInstance_keepsTheReportedAnswerAsItsFallback_soNoFieldIsLostWhenNoRepairHelps() throws Exception {
+        String payload = "{\"surname\": \"ERIKSSON\", \"mrz\": {\"present\": true, \"lines\": [\"" + TD3_NAME + "\", \""
+                + TD3_DATA.replace("740812", "740872") + "\"]}}";
+
+        ProcessingResult.Reject reject = (ProcessingResult.Reject) Icao9303MrzValidator.rejecting().process(payload);
+        JsonNode fallback = MAPPER.readTree(reject.fallback());
+        String reported = ((ProcessingResult.Pass) new Icao9303MrzValidator().process(payload)).value();
+
+        assertEquals("ERIKSSON", fallback.path("surname").asText(), "the fields read stay");
+        assertEquals("failed", fallback.path("mrz_check").path("status").asText());
+        assertEquals(MAPPER.readTree(reported), fallback, "the fallback is what the reporting behaviour answers");
+
+        ProcessingResult.Reject shape = (ProcessingResult.Reject) Icao9303MrzValidator.rejecting().process(
+                "{\"mrz\": {\"present\": true, \"lines\": [\"not an mrz at all!\"]}}");
+        assertEquals("failed", MAPPER.readTree(shape.fallback()).path("mrz_check").path("status").asText());
     }
 
     @Test

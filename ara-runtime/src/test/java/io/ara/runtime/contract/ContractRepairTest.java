@@ -216,6 +216,74 @@ class ContractRepairTest {
     // ── Stub ──────────────────────────────────────────────────────────────────
 
     /** Answers from a script, one entry per execute(); {@link #FAIL} answers with a failure. */
+    // ── A rejection with a fallback ──────────────────────────────────────────────────────────────────
+
+    /** Rejects every answer that does not say "good"; when no repair fixes it, keeps it marked as unverified. */
+    private static final io.ara.core.agent.processor.OutputProcessor STRICT_WITH_FALLBACK = answer ->
+            answer.contains("good") ? ProcessingResult.pass(answer)
+                    : ProcessingResult.rejectOrKeep("not good: look again", answer + " [unverified]");
+
+    /** Appends a mark, so a test sees that the rest of the chain ran on what it was given. */
+    private static final io.ara.core.agent.processor.OutputProcessor MARK = answer -> ProcessingResult.pass(answer + " [marked]");
+
+    private static AgentContract fallbackContract(int repairs, io.ara.core.agent.processor.OutputProcessor after) {
+        return AgentContract.builder().addOutputProcessor(STRICT_WITH_FALLBACK).addOutputProcessor(after)
+                .outputRepairAttempts(repairs).build();
+    }
+
+    @Test
+    void whenTheRepairsAreSpent_aRejectionWithAFallback_keepsItThroughTheRestOfTheChain() {
+        ScriptedAgent inner = new ScriptedAgent("bad 1", "bad 2", "bad 3");
+
+        AgentResponse r = new ContractEnforcingAgent(inner, fallbackContract(2, MARK)).execute(AgentTask.of("x"));
+
+        assertTrue(r.isSuccess(), r.failureReason());
+        assertEquals("bad 3 [unverified] [marked]", r.content(), "the last attempt's fallback, then the processors after");
+        assertEquals(3, inner.inputs.size(), "every repair was tried first");
+    }
+
+    @Test
+    void whenARepairRepeatsItself_theFallbackIsKept_withoutFurtherAttempts() {
+        ScriptedAgent inner = new ScriptedAgent("bad", "bad", "good");
+
+        AgentResponse r = new ContractEnforcingAgent(inner, fallbackContract(5, MARK)).execute(AgentTask.of("x"));
+
+        assertTrue(r.isSuccess(), r.failureReason());
+        assertEquals("bad [unverified] [marked]", r.content());
+        assertEquals(2, inner.inputs.size());
+    }
+
+    @Test
+    void aRepairThatSucceeds_isPreferredToTheFallback() {
+        ScriptedAgent inner = new ScriptedAgent("bad", "good");
+
+        AgentResponse r = new ContractEnforcingAgent(inner, fallbackContract(2, MARK)).execute(AgentTask.of("x"));
+
+        assertEquals("good [marked]", r.content());
+    }
+
+    @Test
+    void withoutRepairs_theFallbackIsKeptAtOnce() {
+        ScriptedAgent inner = new ScriptedAgent("bad");
+
+        AgentResponse r = new ContractEnforcingAgent(inner, fallbackContract(0, MARK)).execute(AgentTask.of("x"));
+
+        assertEquals("bad [unverified] [marked]", r.content());
+    }
+
+    @Test
+    void aFallbackThatALaterProcessorRejects_endsAsAViolation() {
+        ScriptedAgent inner = new ScriptedAgent("bad", "bad 2");
+        io.ara.core.agent.processor.OutputProcessor refusesUnverified = answer -> answer.contains("unverified")
+                ? ProcessingResult.reject("unverified answers are not accepted here") : ProcessingResult.pass(answer);
+
+        AgentResponse r = new ContractEnforcingAgent(inner, fallbackContract(1, refusesUnverified)).execute(AgentTask.of("x"));
+
+        assertFalse(r.isSuccess());
+        assertEquals("", r.content());
+        assertTrue(r.failureReason().contains("unverified answers are not accepted here"), r.failureReason());
+    }
+
     private static final class ScriptedAgent implements AraAgent {
         static final String FAIL       = "<<fail>>";
         static final int    ITERATIONS = 2;
