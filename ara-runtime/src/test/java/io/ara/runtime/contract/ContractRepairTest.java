@@ -6,6 +6,7 @@ import io.ara.core.agent.AgentResponse;
 import io.ara.core.agent.AgentState;
 import io.ara.core.agent.AgentTask;
 import io.ara.core.agent.AraAgent;
+import io.ara.core.agent.processor.OutputProcessor;
 import io.ara.core.agent.processor.ProcessingResult;
 import io.ara.core.common.AgentId;
 import io.ara.core.common.Money;
@@ -121,12 +122,40 @@ class ContractRepairTest {
     @Test
     void usage_isKept_whenRepairsAreExhausted() {
         ScriptedAgent inner = new ScriptedAgent("{}", "{}");
-
-        AgentResponse r = new ContractEnforcingAgent(inner, schemaContract(1)).execute(AgentTask.of("x"));
-
+        AgentContract contract = schemaContract(1);
+        AgentResponse r = new ContractEnforcingAgent(inner, contract).execute(AgentTask.of("x"));
         assertFalse(r.isSuccess());
         assertEquals(2 * ScriptedAgent.IN_TOKENS, r.inputTokens());
         assertEquals(2 * ScriptedAgent.OUT_TOKENS, r.outputTokens());
+    }
+
+    /**
+     * A repair turn answered in plain prose is rejected by the schema validator, which offers no fallback;
+     * when an earlier rejection carried one — the MRZ check that writes its failed outcome into the answer —
+     * that fallback is kept, so the fields the earlier turn had read well are not lost with the task.
+     */
+    @Test
+    void aProseRepair_keepsTheLastFallbackAnEarlierRejectionCarried() {
+        // Turn 1: valid per the schema but rejected by the second processor, which offers a fallback.
+        // Repair: prose ("I could not read it") — rejected by the schema validator, no fallback.
+        ScriptedAgent inner = new ScriptedAgent("{\"total\":10}",
+                "I could not read it, sorry", "I could not read it, sorry", "I could not read it, sorry");
+        JsonSchemaValidator schema = JsonSchemaValidator.forOutput(SCHEMA);
+        OutputProcessor withFallback = payload -> ProcessingResult.rejectOrKeep(
+                "not the real check", payload.replace("\"total\":10", "\"total\":10,\"checked\":false"));
+        AgentContract contract = AgentContract.builder()
+                .outputSchema(schema)
+                .addOutputProcessor(schema)          // index 0: rejects prose with no fallback
+                .addOutputProcessor(withFallback)    // index 1: rejects the first answer, offers a fallback
+                .outputRepairAttempts(3)
+                .build();
+
+        AgentResponse r = new ContractEnforcingAgent(inner, contract).execute(AgentTask.of("sum"));
+
+        assertTrue(r.isSuccess(),
+                "the fallback is kept as the answer, the same as the MRZ check's own fallback");
+        assertEquals("{\"total\":10,\"checked\":false}", r.content(),
+                "the fallback the first rejection carried is what survives");
     }
 
     @Test

@@ -75,10 +75,20 @@ final class ContractEnforcer {
         Processed<String> processedOutput = runChain(
                 response.content(), contract.outputProcessors(), OutputProcessor::process);
         AgentResponse total = response;
+        // The last rejection that carried a fallback. When the repairs end on a rejection without one — a
+        // later processor rejecting the model's drifting prose, say — that fallback is the answer to keep:
+        // it is the last form of the answer a processor judged worth keeping (the MRZ check writes its
+        // failed outcome into it), and losing it would lose every field the earlier turns had read well.
+        String lastFallback = null;
+        int lastFallbackAt = -1;
         for (int attempt = 1; processedOutput.rejected() && attempt <= contract.outputRepairAttempts(); attempt++) {
             log.debug("Agent [{}] task [{}]: output rejected ({}), repair attempt {}/{}",
                     inner.agentId().value(), task.taskId(), processedOutput.rejectionReason(),
                     attempt, contract.outputRepairAttempts());
+            if (processedOutput.fallback() != null) {
+                lastFallback = processedOutput.fallback();
+                lastFallbackAt = processedOutput.rejectedAt();
+            }
             // The repair turn drops the native output schema: a response_format that forces the
             // final JSON leaves the model no way to ask for a tool, and a repair that can only
             // re-emit the rejected shape re-emits it verbatim. The schema still governs the
@@ -95,15 +105,15 @@ final class ContractEnforcer {
             if (sameAnswer(response.content(), retry.content())) {
                 log.debug("Agent [{}] task [{}]: repair attempt {} returned the answer already rejected, "
                         + "no further attempt", inner.agentId().value(), task.taskId(), attempt);
-                return unrepaired(task, inner, contract, total, start, processedOutput, " (repair stopped: attempt "
-                        + attempt + " returned the same answer)");
+                return unrepaired(task, inner, contract, total, start, processedOutput, lastFallback, lastFallbackAt,
+                        " (repair stopped: attempt " + attempt + " returned the same answer)");
             }
             response = retry;
             processedOutput = runChain(
                     response.content(), contract.outputProcessors(), OutputProcessor::process);
         }
         if (processedOutput.rejected()) {
-            return unrepaired(task, inner, contract, total, start, processedOutput, "");
+            return unrepaired(task, inner, contract, total, start, processedOutput, lastFallback, lastFallbackAt, "");
         }
 
         return total.withContent(processedOutput.value());
@@ -116,11 +126,23 @@ final class ContractEnforcer {
      */
     private static AgentResponse unrepaired(AgentTask task, AraAgent inner, AgentContract contract,
                                             AgentResponse total, Instant start, Processed<String> rejected,
-                                            String howTheRepairEnded) {
-        if (rejected.fallback() != null) {
+                                            String lastFallback, int lastFallbackAt, String howTheRepairEnded) {
+        // A rejection without a fallback of its own falls back to the last fallback a rejection carried,
+        // resumed from the processor that offered it — the fallback is already shaped by everything before
+        // that point, so re-running it there would re-reject it (the MRZ check that wrote its failed outcome
+        // into the answer would find the same rows and write it again). Without this, one later processor
+        // rejecting the model's drifting prose — a repair turn answered in plain text — would discard the
+        // fields every earlier turn had read well.
+        String fallback = rejected.fallback();
+        int from = rejected.rejectedAt();
+        if (fallback == null && lastFallback != null && lastFallbackAt > rejected.rejectedAt()) {
+            fallback = lastFallback;
+            from = lastFallbackAt;
+        }
+        if (fallback != null) {
             List<OutputProcessor> rest = contract.outputProcessors()
-                    .subList(rejected.rejectedAt() + 1, contract.outputProcessors().size());
-            Processed<String> kept = runChain(rejected.fallback(), rest, OutputProcessor::process);
+                    .subList(from + 1, contract.outputProcessors().size());
+            Processed<String> kept = runChain(fallback, rest, OutputProcessor::process);
             if (!kept.rejected()) {
                 log.info("Agent [{}] task [{}]: output still rejected after the repairs ({}); the processor's "
                         + "fallback is kept", inner.agentId().value(), task.taskId(), rejected.rejectionReason());
