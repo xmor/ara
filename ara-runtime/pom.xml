@@ -48,6 +48,15 @@
       <version>3.0.5</version>
       <optional>true</optional>
     </dependency>
+    <!-- JBIG2 decoder for PDFBox: scans digitised by some municipality software embed JBIG2
+         images, which PDFBox cannot read without this (MissingImageReaderException at render
+         time, the page reaches the model blank). Same "optional" policy as pdfbox itself. -->
+    <dependency>
+      <groupId>org.apache.pdfbox</groupId>
+      <artifactId>jbig2-imageio</artifactId>
+      <version>3.0.5</version>
+      <optional>true</optional>
+    </dependency>
     <!-- JsonSchemaValidator. The exclusion is repeated here, not only in the parent's
          dependencyManagement, so it is part of this module's own published pom. -->
     <dependency>
