@@ -151,6 +151,46 @@ class Icao9303MrzValidatorTest {
         assertTrue(reason.contains("zoom_region"), reason);
     }
 
+    /**
+     * The check digits pass, so the MRZ fields are right; a covered printed field disagreeing with them
+     * is a misreading of the print — the Brunacci case: the printed expiry read 2023 where the zone,
+     * check-digit verified, prints 2029. The rejection orders a zoom re-read of the print, never the
+     * adoption of the MRZ value.
+     */
+    @Test
+    void rejectingInstance_rejectsADivergentCoveredField_withAReasonThatOrdersAReRead() {
+        String diverging = "{\"document_type\":\"idcard\",\"mrz\":{\"present\":true,\"lines\":[\""
+                + TD3_NAME + "\",\"" + TD3_DATA + "\"]},\"surname\":\"ERIKSSON\",\"expiry_date\":\"2029-05-25\"}";
+        ProcessingResult result = Icao9303MrzValidator.rejecting().process(diverging);
+
+        assertTrue(result instanceof ProcessingResult.Reject, "a divergent covered field rejects: " + result);
+        String reason = ((ProcessingResult.Reject) result).reason();
+        assertTrue(reason.contains("zoom_region"), reason);
+        assertTrue(reason.toLowerCase().contains("printed"), reason);
+        // the reported outcome now names the divergence
+        String kept = ((ProcessingResult.Reject) result).fallback();
+        assertTrue(kept.contains("expiry_date"), kept);
+    }
+
+    @Test
+    void rejectingInstance_passesWhenTheCoveredFieldsAgree_andWhenThePrintedOneIsNull() {
+        String agreeing = "{\"document_type\":\"idcard\",\"mrz\":{\"present\":true,\"lines\":[\""
+                + TD3_NAME + "\",\"" + TD3_DATA + "\"]},\"surname\":\"ERIKSSON\",\"expiry_date\":\"2012-04-15\""
+                .replace("\"2012-04-15\"", "\"" + mrzExpiry() + "\"") + "}";
+        assertTrue(Icao9303MrzValidator.rejecting().process(agreeing) instanceof ProcessingResult.Pass,
+                "printed expiry equal to the MRZ's: nothing to repair");
+
+        String nulled = "{\"document_type\":\"idcard\",\"mrz\":{\"present\":true,\"lines\":[\""
+                + TD3_NAME + "\",\"" + TD3_DATA + "\"]},\"expiry_date\":null}";
+        assertTrue(Icao9303MrzValidator.rejecting().process(nulled) instanceof ProcessingResult.Pass,
+                "a printed field not read at all is not a misreading to repair");
+    }
+
+    private static String mrzExpiry() {
+        // TD3_DATA expiry: 120415 → 2012-04-15
+        return "2012-04-15";
+    }
+
     @Test
     void rejectingInstance_reportsGarbageRowsWhenTheModelSaysThereIsNoMrz() throws Exception {
         // present: false is the old-card / no-MRZ case: there is no zone to re-read, and the rows

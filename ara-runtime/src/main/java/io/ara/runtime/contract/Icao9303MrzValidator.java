@@ -169,7 +169,20 @@ public final class Icao9303MrzValidator implements OutputProcessor {
             if (!rows.equals(read) && mrz instanceof ObjectNode mrzObject) {
                 withRows(mrzObject, rows);
             }
-            root.set(FIELDS_KEY, Icao9303MrzDecoder.decode(rows, LocalDate.now()));
+            JsonNode decoded = Icao9303MrzDecoder.decode(rows, LocalDate.now());
+            root.set(FIELDS_KEY, decoded);
+            // The check digits passed, so mrz_fields is what the zone prints; a covered field of the
+            // visual zone that disagrees with it is a misreading of the print — the same situation a
+            // check-digit failure is, seen from the other side. The zoom decides, never the MRZ value.
+            if (rejectOnCoveredFieldFailure) {
+                List<String> divergent = divergentCoveredFields(root, decoded);
+                if (!divergent.isEmpty()) {
+                    outcome.put("status", "failed").putArray("fields").addAll(
+                            divergent.stream().map(f -> com.fasterxml.jackson.databind.node.TextNode.valueOf(f))
+                                    .toList());
+                    return ProcessingResult.rejectOrKeep(divergenceReason(divergent), root.toString());
+                }
+            }
         } else {
             ArrayNode fields = outcome.put("status", "failed").putArray("fields");
             failed.forEach(fields::add);
@@ -205,6 +218,43 @@ public final class Icao9303MrzValidator implements OutputProcessor {
      */
     private static final String ROW_RULE = "never rebuilding it from the fields you read elsewhere: an ICAO 9303 MRZ "
             + "has 3 rows of 30 characters, 2 of 36 or 2 of 44, and every '<' counts.";
+
+    /** The covered fields whose printed reading and MRZ reading can disagree. */
+    private static final List<String> COVERED_FIELDS = List.of("document_number", "date_of_birth", "expiry_date");
+
+    /**
+     * The covered fields (check digits vouch for them) whose printed value in the answer differs from
+     * the one the MRZ reads. A {@code null} or absent printed field is not a disagreement: nothing was
+     * read, and marking it doubtful is the model's business, not a misreading to repair.
+     */
+    private static List<String> divergentCoveredFields(ObjectNode root, JsonNode decoded) {
+        List<String> divergent = new ArrayList<>();
+        for (String field : COVERED_FIELDS) {
+            JsonNode printed = root.path(field);
+            JsonNode mrz = decoded.path(field);
+            if (printed.isValueNode() && !printed.isNull() && mrz.isValueNode()
+                    && !printed.asText().equals(mrz.asText())) {
+                divergent.add(field);
+            }
+        }
+        return divergent;
+    }
+
+    /**
+     * Why a divergence between the printed field and the MRZ rejects the answer: the check digits say
+     * the MRZ reading is right, so the print was misread — but the value to answer with is still the
+     * print's, read better, never the MRZ's.
+     */
+    private static String divergenceReason(List<String> divergent) {
+        return "the MRZ check digits pass, so the MRZ reads its fields correctly, and on " + divergent
+                + " the printed field you reported disagrees with it: the print was misread. Do not copy the "
+                + "MRZ value over the printed field. If the zoom_region tool is available to you and the "
+                + "document is a PDF, call it on the region of each divergent printed field (date of birth and "
+                + "expiry date sit in the date row, the document number in its own row) and read the crop; then "
+                + "answer again, reporting what the zoomed crop prints. If zoom_region is not available, "
+                + "re-transcribe the divergent printed fields from the images as carefully as you can, keeping "
+                + "the printed reading.";
+    }
 
     /**
      * The rejection when the rows are not even MRZ-shaped: one zoom on the MRZ zone replaces the
