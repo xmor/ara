@@ -5,10 +5,13 @@ import io.ara.core.agent.processor.MediaValidator;
 import io.ara.core.agent.processor.OutputProcessor;
 import io.ara.core.agent.processor.PromptShaper;
 import io.ara.core.agent.processor.SchemaProvider;
+import io.ara.core.tool.AraTool;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Declares the I/O contract of an agent: ordered chains of deterministic processors
@@ -62,6 +65,19 @@ import java.util.Objects;
  * attempt is a full {@code execute()}: its tokens and cost are added to the response, and
  * a streaming caller sees the tokens of every attempt. The 6-arg constructor keeps every
  * prior {@code new AgentContract(...)} call compiling with {@code outputRepairAttempts = 0}.
+ *
+ * <p>{@code tools} are tools that exist for this agent because its contract brings them, such as
+ * the tool that loads one of the agent's skills: built for this agent, bound to what its spec
+ * names, and meaningless for any other. The runtime adds them to the agent's tool registry when it
+ * builds the agent, so they are in the catalog the model sees and may be called, without being
+ * listed in {@code enabledTools} — and no tool outside this list becomes callable because of it.
+ * {@code enabledTools} stays what it is: the operator's choice among the runtime's shared tools.
+ * They still pass every policy a shared tool passes (approval, scopes, tracing). Discarded: a
+ * per-agent table on the runtime, filled by a separate call before the agent is created — two calls
+ * that had to happen in the right order, and shared state to keep in step with the registry; the
+ * contract is already what carries "what the spec adds to this agent" to the runtime. Ids must be
+ * distinct. The 7-arg constructor keeps every prior {@code new AgentContract(...)} call compiling
+ * with no tool.
  */
 public record AgentContract(
         List<InputProcessor>  inputProcessors,
@@ -70,7 +86,8 @@ public record AgentContract(
         List<OutputProcessor> outputProcessors,
         SchemaProvider        outputSchema,
         SchemaProvider        inputSchema,
-        int                   outputRepairAttempts
+        int                   outputRepairAttempts,
+        List<AraTool>         tools
 ) {
 
     public AgentContract {
@@ -82,6 +99,24 @@ public record AgentContract(
         if (outputRepairAttempts < 0) {
             throw new IllegalArgumentException("outputRepairAttempts must be >= 0, was " + outputRepairAttempts);
         }
+        tools = List.copyOf(Objects.requireNonNullElse(tools, List.of()));
+        Set<String> ids = new HashSet<>();
+        for (AraTool tool : tools) {
+            if (!ids.add(tool.toolId())) {
+                throw new IllegalArgumentException("tools holds two tools with id '" + tool.toolId() + "'");
+            }
+        }
+    }
+
+    /**
+     * 7-arg constructor (the shape before {@code tools}), kept so every existing direct
+     * {@code new AgentContract(...)} call keeps compiling, with no tool.
+     */
+    public AgentContract(List<InputProcessor> inputProcessors, List<MediaValidator> mediaValidators,
+                         List<PromptShaper> promptShapers, List<OutputProcessor> outputProcessors,
+                         SchemaProvider outputSchema, SchemaProvider inputSchema, int outputRepairAttempts) {
+        this(inputProcessors, mediaValidators, promptShapers, outputProcessors, outputSchema, inputSchema,
+                outputRepairAttempts, List.of());
     }
 
     /**
@@ -114,9 +149,16 @@ public record AgentContract(
     }
 
     public static AgentContract empty() {
-        return new AgentContract(List.of(), List.of(), List.of(), List.of(), null, null, 0);
+        return new AgentContract(List.of(), List.of(), List.of(), List.of(), null, null, 0, List.of());
     }
 
+    /**
+     * Whether the contract has nothing to apply around {@code execute()}: no processor, shaper or
+     * schema. {@code tools} and {@code outputRepairAttempts} do not count: tools are added to the
+     * agent's registry when it is built, whether or not anything wraps its calls, and a repair
+     * count with no output processor has nothing to repair. An agent whose contract is empty here
+     * runs without the enforcing wrapper.
+     */
     public boolean isEmpty() {
         return inputProcessors.isEmpty()
                 && mediaValidators.isEmpty()
@@ -139,6 +181,7 @@ public record AgentContract(
         private SchemaProvider              schema   = null;
         private SchemaProvider              inSchema = null;
         private int                         repairs  = 0;
+        private final List<AraTool>         tools    = new ArrayList<>();
 
         private Builder() {}
 
@@ -196,8 +239,14 @@ public record AgentContract(
             return this;
         }
 
+        /** Adds a tool this agent has because of its contract — see the class javadoc. */
+        public Builder addTool(AraTool tool) {
+            tools.add(Objects.requireNonNull(tool, "tool must not be null"));
+            return this;
+        }
+
         public AgentContract build() {
-            return new AgentContract(inputs, media, shapers, outputs, schema, inSchema, repairs);
+            return new AgentContract(inputs, media, shapers, outputs, schema, inSchema, repairs, tools);
         }
     }
 }

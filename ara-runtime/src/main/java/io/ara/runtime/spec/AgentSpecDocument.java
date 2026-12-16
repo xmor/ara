@@ -30,7 +30,8 @@ import static io.ara.runtime.spec.DocumentFields.stringArray;
  *   "execution": { "strategy", "tools", "mcpServers", "maxIterations", "timeout", ... },
  *   "memory":    { "workingMemoryTokenBudget", "workingMemoryEviction", ... },
  *   "contract":  { "inputSchemaRef", "outputSchemaRef", "outputRepairAttempts", "outputValidators" },
- *   "fewShotRefs": [ ... ] }
+ *   "fewShotRefs": [ ... ],
+ *   "skillRefs":   [ ... ] }
  * }</pre>
  *
  * <p><b>An editor can check the file as it is written</b>: the format is described by the JSON Schema
@@ -107,11 +108,13 @@ public final class AgentSpecDocument {
         List<String> validators = contract.stringList("outputValidators");
         contract.finish();
         List<String> fewShotRefs = root.stringList("fewShotRefs");
+        List<String> skillRefs = root.stringList("skillRefs");
         root.finish();
 
         AgentConfig config = guard("", builder::build);
-        return guard("contract", () -> overlays(AgentSpec.root(config), fewShotRefs, inputSchemaRef,
+        AgentSpec spec = guard("contract", () -> overlays(AgentSpec.root(config), fewShotRefs, inputSchemaRef,
                 outputSchemaRef, repairAttempts).withOutputValidators(validators));
+        return guard("skillRefs", () -> spec.withSkillRefs(skillRefs));
     }
 
     private static void checkVersion(DocumentFields root) {
@@ -203,6 +206,11 @@ public final class AgentSpecDocument {
         out.set("memory", encodeMemory(config.memory()));
         out.set("contract", encodeContract(spec));
         out.set("fewShotRefs", stringArray(spec.fewShotRefs()));
+        // Written only when some are named, like contract.outputValidators, so a document with no
+        // skill keeps the shape it had before skills existed and an older reader still reads it.
+        if (!spec.skillRefs().isEmpty()) {
+            out.set("skillRefs", stringArray(spec.skillRefs()));
+        }
         return out;
     }
 

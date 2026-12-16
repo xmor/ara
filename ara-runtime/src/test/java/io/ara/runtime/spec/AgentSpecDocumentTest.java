@@ -77,7 +77,8 @@ class AgentSpecDocumentTest {
         return AgentSpec.root(config)
                 .withFewShotRefs(List.of("shot-1", "shot-2")).withSchemaRef("in-v1")
                 .withOutputSchemaRef("out-v1").withOutputRepairAttempts(2)
-                .withOutputValidators(List.of("icao9303-mrz", "house-rules"));
+                .withOutputValidators(List.of("icao9303-mrz", "house-rules"))
+                .withSkillRefs(List.of("expense-report", "docx@3f2a91c0"));
     }
 
     private static ObjectNode minimalDocument() {
@@ -112,6 +113,31 @@ class AgentSpecDocumentTest {
         assertEquals("out-v1", back.outputSchemaRef());
         assertEquals(2, back.outputRepairAttempts());
         assertEquals(List.of("icao9303-mrz", "house-rules"), back.outputValidators());
+        assertEquals(List.of("expense-report", "docx@3f2a91c0"), back.skillRefs());
+    }
+
+    @Test
+    void skillRefs_areWrittenOnlyWhenSomeAreNamed_soAnOlderDocumentKeepsItsShape() {
+        AgentSpec none = AgentSpecDocument.decode(minimalDocument());
+
+        assertFalse(AgentSpecDocument.encode(none).has("skillRefs"));
+        assertEquals(List.of(), none.skillRefs());
+    }
+
+    @Test
+    void decode_aMalformedSkillRef_isReportedUnderSkillRefs() throws Exception {
+        ObjectNode document = minimalDocument();
+        document.putArray("skillRefs").add("Expense Report");
+
+        assertTrue(rejected(document).getMessage().contains("skillRefs"), rejected(document).getMessage());
+    }
+
+    @Test
+    void decode_aSkillNamedTwice_isReportedUnderSkillRefs() throws Exception {
+        ObjectNode document = minimalDocument();
+        document.putArray("skillRefs").add("docx").add("docx@2");
+
+        assertTrue(rejected(document).getMessage().contains("skillRefs"), rejected(document).getMessage());
     }
 
     @Test
@@ -143,7 +169,8 @@ class AgentSpecDocumentTest {
     void encode_writesIdentityFirst_soAFileReadsTopDown() {
         List<String> keys = AgentSpecDocument.encode(fullSpec()).properties().stream().map(Map.Entry::getKey).toList();
 
-        assertEquals(List.of("schemaVersion", "agent", "llm", "execution", "memory", "contract", "fewShotRefs"), keys);
+        assertEquals(List.of("schemaVersion", "agent", "llm", "execution", "memory", "contract", "fewShotRefs",
+                "skillRefs"), keys);
     }
 
     @Test

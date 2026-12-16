@@ -407,7 +407,10 @@ A runnable version is `spec/AgentFromFileExample`.
 **Sections.** `agent` (identity; `type` is the only required field and may not be blank or
 `"generic"`), `llm`, `execution`, `memory`, `contract` (input/output schema references, repair
 attempts, and `outputValidators`: names of output processors registered on the runtime, such as
-the built-in `icao9303-mrz`, run on the answer after the schema) and `fewShotRefs`. The field names follow the tables above: `execution.tools`
+the built-in `icao9303-mrz`, run on the answer after the schema), `fewShotRefs` and `skillRefs`
+(the skills the agent may load, as `id` or `id@version`; the runtime only carries the list, and
+the application that owns the skill catalog turns it into the agent's index and tools, passed in
+through `AgentContract.tools`). The field names follow the tables above: `execution.tools`
 is `enabledTools`, `execution.timeout` is `executionTimeout`, and so on. `AgentSpecDocument`'s
 javadoc lists them all.
 

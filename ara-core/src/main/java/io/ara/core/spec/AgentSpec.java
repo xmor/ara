@@ -1,9 +1,12 @@
 package io.ara.core.spec;
 
 import io.ara.core.agent.AgentConfig;
+import io.ara.core.skill.SkillRef;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * A behaviourally content-addressed agent definition: an {@link AgentConfig} paired with
@@ -22,7 +25,7 @@ import java.util.Objects;
  * is for deserialisation and copying. {@link #withStatus(SpecStatus)} moves a spec
  * through its lifecycle, and {@link #withFewShotRefs(List)} / {@link #withSchemaRef(String)} /
  * {@link #withOutputSchemaRef(String)} / {@link #withOutputRepairAttempts(int)} /
- * {@link #withOutputValidators(List)} change the overlay
+ * {@link #withOutputValidators(List)} / {@link #withSkillRefs(List)} change the overlay
  * axes — none of them touches the hash or the version (ADR-0065 D5, ADR-0066 D6, ADR-0077 D1).
  *
  * <h2>The three overlay axes</h2>
@@ -55,6 +58,15 @@ import java.util.Objects;
  * output schema (the schema also goes to providers as a {@code response_format}, whose strict modes
  * refuse keywords they do not know).
  *
+ * <p>{@code skillRefs} names the skills the agent may load, as {@code id} or {@code id@version}
+ * references into a skill catalog that, like the prompt and schema catalogs, lives outside this
+ * module. The order is the order the skills appear in the index the model reads, so it is part of
+ * what runs. One id appears at most once: two versions of the same skill would compete for the same
+ * name in the index and the same folder when its files are mounted. Only the form of each reference
+ * is checked here; whether the catalog has it, approved, is decided when the agent is registered,
+ * against the catalog of that deployment. A skill brings instructions and files, never permissions:
+ * the tools it needs must already be in the agent's {@code enabledTools}.
+ *
  * <p><b>{@code outputSchemaRef} and {@code nativeJsonSchema} exclude each other.</b> The runtime
  * delivers an output schema to the model by appending it to the system prompt, and only when the
  * agent's LLM profile does not ask for the provider-native path; no adapter implements that path,
@@ -80,7 +92,8 @@ public record AgentSpec(
         String       schemaRef,
         String       outputSchemaRef,
         int          outputRepairAttempts,
-        List<String> outputValidators
+        List<String> outputValidators,
+        List<String> skillRefs
 ) {
 
     public AgentSpec {
@@ -96,6 +109,33 @@ public record AgentSpec(
         for (String name : outputValidators) {
             if (name.isBlank()) {
                 throw new IllegalArgumentException("outputValidators must not hold a blank name: " + outputValidators);
+            }
+        }
+        // Same reading of null as outputValidators: a spec archived before skills decodes it as null.
+        skillRefs = List.copyOf(Objects.requireNonNullElse(skillRefs, List.of()));
+        requireDistinctSkills(skillRefs);
+    }
+
+    /**
+     * The shape before {@code skillRefs}, kept so every existing direct
+     * {@code new AgentSpec(...)} call keeps compiling, with no skill.
+     */
+    public AgentSpec(AgentConfig config, SpecLineage lineage, List<String> fewShotRefs, String schemaRef,
+                     String outputSchemaRef, int outputRepairAttempts, List<String> outputValidators) {
+        this(config, lineage, fewShotRefs, schemaRef, outputSchemaRef, outputRepairAttempts, outputValidators,
+                List.of());
+    }
+
+    /**
+     * @throws IllegalArgumentException if a reference is not {@code id} or {@code id@version}, or two
+     *                                  references name the same skill id
+     */
+    private static void requireDistinctSkills(List<String> skillRefs) {
+        Set<String> ids = new HashSet<>();
+        for (String ref : skillRefs) {
+            String id = SkillRef.parse(ref).id();
+            if (!ids.add(id)) {
+                throw new IllegalArgumentException("skillRefs names skill '" + id + "' more than once: " + skillRefs);
             }
         }
     }
@@ -136,7 +176,7 @@ public record AgentSpec(
      */
     public static AgentSpec root(AgentConfig config) {
         SpecLineage.validate(config);
-        return new AgentSpec(config, SpecLineage.root(config), List.of(), null, null, 0, List.of());
+        return new AgentSpec(config, SpecLineage.root(config), List.of(), null, null, 0, List.of(), List.of());
     }
 
     /**
@@ -152,7 +192,7 @@ public record AgentSpec(
     public AgentSpec derive(AgentConfig newConfig) {
         SpecLineage.validate(newConfig);
         return new AgentSpec(newConfig, lineage.deriveFrom(this, newConfig), fewShotRefs, schemaRef, outputSchemaRef,
-                outputRepairAttempts, outputValidators);
+                outputRepairAttempts, outputValidators, skillRefs);
     }
 
     /**
@@ -163,7 +203,7 @@ public record AgentSpec(
      */
     public AgentSpec withStatus(SpecStatus newStatus) {
         return new AgentSpec(config, lineage.withStatus(newStatus), fewShotRefs, schemaRef, outputSchemaRef,
-                outputRepairAttempts, outputValidators);
+                outputRepairAttempts, outputValidators, skillRefs);
     }
 
     /**
@@ -174,7 +214,7 @@ public record AgentSpec(
      */
     public AgentSpec withFewShotRefs(List<String> newFewShotRefs) {
         return new AgentSpec(config, lineage, newFewShotRefs, schemaRef, outputSchemaRef, outputRepairAttempts,
-                outputValidators);
+                outputValidators, skillRefs);
     }
 
     /**
@@ -188,7 +228,7 @@ public record AgentSpec(
      */
     public AgentSpec withSchemaRef(String newSchemaRef) {
         return new AgentSpec(config, lineage, fewShotRefs, newSchemaRef, outputSchemaRef, outputRepairAttempts,
-                outputValidators);
+                outputValidators, skillRefs);
     }
 
     /**
@@ -204,7 +244,7 @@ public record AgentSpec(
      */
     public AgentSpec withOutputSchemaRef(String newOutputSchemaRef) {
         return new AgentSpec(config, lineage, fewShotRefs, schemaRef, newOutputSchemaRef, outputRepairAttempts,
-                outputValidators);
+                outputValidators, skillRefs);
     }
 
     /**
@@ -216,7 +256,8 @@ public record AgentSpec(
      * @throws IllegalArgumentException if {@code attempts} is negative
      */
     public AgentSpec withOutputRepairAttempts(int attempts) {
-        return new AgentSpec(config, lineage, fewShotRefs, schemaRef, outputSchemaRef, attempts, outputValidators);
+        return new AgentSpec(config, lineage, fewShotRefs, schemaRef, outputSchemaRef, attempts, outputValidators,
+                skillRefs);
     }
 
     /**
@@ -228,7 +269,22 @@ public record AgentSpec(
      * @throws IllegalArgumentException if a name is blank
      */
     public AgentSpec withOutputValidators(List<String> names) {
-        return new AgentSpec(config, lineage, fewShotRefs, schemaRef, outputSchemaRef, outputRepairAttempts, names);
+        return new AgentSpec(config, lineage, fewShotRefs, schemaRef, outputSchemaRef, outputRepairAttempts, names,
+                skillRefs);
+    }
+
+    /**
+     * The same spec with a different list of skills — an overlay change like the others:
+     * {@code config}, {@code specHash}, {@code specVersion} and {@code status} are unchanged, and
+     * only {@link #effectiveHash()} moves.
+     *
+     * @param refs {@code id} or {@code id@version} references, in the order the index shows them;
+     *             empty for none
+     * @throws IllegalArgumentException if a reference is malformed or two name the same skill
+     */
+    public AgentSpec withSkillRefs(List<String> refs) {
+        return new AgentSpec(config, lineage, fewShotRefs, schemaRef, outputSchemaRef, outputRepairAttempts,
+                outputValidators, refs);
     }
 
     /** Shorthand for {@code lineage().specHash()} — the behavioural identity of this spec. */
@@ -239,20 +295,21 @@ public record AgentSpec(
     /**
      * The identity of <em>what actually runs</em>: {@link #specHash()} when no overlay ref
      * is set, and {@code specHash + "+" + digest} as soon as {@link #fewShotRefs()},
-     * {@link #schemaRef()}, {@link #outputSchemaRef()}, {@link #outputRepairAttempts()} or
-     * {@link #outputValidators()} is — see the class javadoc for why the
+     * {@link #schemaRef()}, {@link #outputSchemaRef()}, {@link #outputRepairAttempts()},
+     * {@link #outputValidators()} or {@link #skillRefs()} is — see the class javadoc for why the
      * evolution cycle needs an identifier the behavioural hash cannot provide.
      *
-     * <p>Deterministic and order-sensitive on {@code fewShotRefs} and {@code outputValidators} (the
-     * order examples are shown in, and the order checks run in, are part of what runs), and it keeps the {@code specHash} prefix so a
+     * <p>Deterministic and order-sensitive on {@code fewShotRefs}, {@code outputValidators} and
+     * {@code skillRefs} (the order examples are shown in, the order checks run in and the order of the
+     * skill index are part of what runs), and it keeps the {@code specHash} prefix so a
      * candidate id remains readable back to the config it derives from.
      */
     public String effectiveHash() {
         if (fewShotRefs.isEmpty() && schemaRef == null && outputSchemaRef == null && outputRepairAttempts == 0
-                && outputValidators.isEmpty()) {
+                && outputValidators.isEmpty() && skillRefs.isEmpty()) {
             return lineage.specHash();
         }
         return lineage.specHash() + "+" + SpecLineage.overlayDigest(fewShotRefs, schemaRef, outputSchemaRef,
-                outputRepairAttempts, outputValidators);
+                outputRepairAttempts, outputValidators, skillRefs);
     }
 }

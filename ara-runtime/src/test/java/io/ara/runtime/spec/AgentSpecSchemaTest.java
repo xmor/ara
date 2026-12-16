@@ -138,7 +138,10 @@ class AgentSpecSchemaTest {
             Map.entry("tags that are a string", "{\"schemaVersion\":1,\"agent\":{\"type\":\"a\",\"tags\":\"x\"}}"),
             Map.entry("a tool that is a number", "{\"schemaVersion\":1,\"agent\":{\"type\":\"a\"},\"execution\":{\"tools\":[\"a\",2]}}"),
             Map.entry("a misspelt eviction policy", "{\"schemaVersion\":1,\"agent\":{\"type\":\"a\"},\"memory\":{\"workingMemoryEviction\":\"drop_midle\"}}"),
-            Map.entry("a section that is a list", "{\"schemaVersion\":1,\"agent\":{\"type\":\"a\"},\"llm\":[]}"));
+            Map.entry("a section that is a list", "{\"schemaVersion\":1,\"agent\":{\"type\":\"a\"},\"llm\":[]}"),
+            Map.entry("a skill id with capitals", "{\"schemaVersion\":1,\"agent\":{\"type\":\"a\"},\"skillRefs\":[\"Docx\"]}"),
+            Map.entry("a skill ref with nothing after the @", "{\"schemaVersion\":1,\"agent\":{\"type\":\"a\"},\"skillRefs\":[\"docx@\"]}"),
+            Map.entry("skill refs that are a string", "{\"schemaVersion\":1,\"agent\":{\"type\":\"a\"},\"skillRefs\":\"docx\"}"));
 
     @Test
     void everyBrokenDocument_isRejectedByTheSchema_andByTheDecoder() {

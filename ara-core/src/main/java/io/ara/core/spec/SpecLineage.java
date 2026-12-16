@@ -132,14 +132,14 @@ public record SpecLineage(
 
     /**
      * Short digest of the overlay axes that sit <em>outside</em> {@link #hash(AgentConfig)}
-     * — few-shot refs (ADR-0066 D6), the input-schema ref (ADR-0077 D1), the output-schema ref, the repair-attempt count
-     * and the named output validators — used by
+     * — few-shot refs (ADR-0066 D6), the input-schema ref (ADR-0077 D1), the output-schema ref, the repair-attempt count,
+     * the named output validators and the skill refs — used by
      * {@link AgentSpec#effectiveHash()} to give the evolution cycle a candidate id the
      * behavioural hash deliberately cannot provide. Truncated to 12 hex characters: it
      * disambiguates candidates within one lineage, it is not a security boundary.
      */
     static String overlayDigest(List<String> fewShotRefs, String schemaRef, String outputSchemaRef,
-                                int outputRepairAttempts, List<String> outputValidators) {
+                                int outputRepairAttempts, List<String> outputValidators, List<String> skillRefs) {
         Map<String, Object> overlay = new TreeMap<>();
         overlay.put("fewShotRefs", List.copyOf(fewShotRefs));   // order-sensitive, kept as a list
         if (schemaRef != null) {
@@ -156,6 +156,9 @@ public record SpecLineage(
         }
         if (!outputValidators.isEmpty()) {   // same rule; a list, since the order the checks run in matters
             overlay.put("outputValidators", List.copyOf(outputValidators));
+        }
+        if (!skillRefs.isEmpty()) {   // same rule; a list, since the index shows the skills in this order
+            overlay.put("skillRefs", List.copyOf(skillRefs));
         }
         try {
             return Sha256.hexUtf8(CANONICAL.writeValueAsString(overlay)).substring(0, 12);

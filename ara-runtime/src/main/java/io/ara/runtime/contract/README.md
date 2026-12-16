@@ -71,6 +71,18 @@ what the contract holds (so after the output schema), gives them the spec's
 `outputRepairAttempts`, and fails on a name the runtime does not know. `AgentSpecCheck` reports
 that name before the agent is built.
 
+## Tools the contract brings
+
+`AgentContract.tools()` holds tools that exist for one agent because its contract brings them —
+the tool that loads one of the agent's skills, say, bound to the skills its spec names. The agent
+factory adds them with `ContractToolRegistry` on top of the agent's registry, before the session
+wiring adds MCP tools and the approval, scope and tracing policies. So they are in the catalog the
+model sees and may be called without being listed in `enabledTools`, they obey
+`approvalRequiredTools` and scopes like any other tool, and no other agent can call them. A
+contract tool with the id of a runtime tool fails `createAgent`. Tools alone leave
+`AgentContract.isEmpty()` true: the agent is not wrapped in `ContractEnforcingAgent`, since there
+is nothing to apply around the call.
+
 ## Prompt shapers
 
 - **`PromptTemplate`** — resolves `{key}` placeholders in the system prompt.

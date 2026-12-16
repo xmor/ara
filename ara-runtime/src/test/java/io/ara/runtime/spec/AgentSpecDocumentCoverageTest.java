@@ -67,7 +67,7 @@ class AgentSpecDocumentCoverageTest {
             Map.entry(StrategyConfig.Custom.class, List.of("strategyName", "params")),
             Map.entry(Money.class, List.of("amount", "currency")),
             Map.entry(AgentSpec.class, List.of("config", "lineage", "fewShotRefs", "schemaRef", "outputSchemaRef",
-                    "outputRepairAttempts", "outputValidators")));
+                    "outputRepairAttempts", "outputValidators", "skillRefs")));
 
     /** Components the document intentionally does not carry, and why. */
     private static final Map<String, String> NOT_IN_DOCUMENT = Map.of(

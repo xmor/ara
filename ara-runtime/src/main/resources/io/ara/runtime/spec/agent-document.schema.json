@@ -109,7 +109,12 @@
         "outputValidators": { "$ref": "#/$defs/stringList", "description": "Names of output processors registered on the runtime (such as icao9303-mrz) that run on the answer after the output schema, in this order. A name the runtime does not know is an error." }
       }
     },
-    "fewShotRefs": { "$ref": "#/$defs/stringList" }
+    "fewShotRefs": { "$ref": "#/$defs/stringList" },
+    "skillRefs": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(@[^\\s@/]+)?$" },
+      "description": "Skills the agent may load, as \"id\" (the latest approved version) or \"id@version\", in the order the model's index lists them. Each id at most once. A skill brings instructions and files, never tools: the tools it needs must be in execution.tools."
+    }
   },
   "$defs": {
     "stringList": { "type": "array", "items": { "type": "string" } },

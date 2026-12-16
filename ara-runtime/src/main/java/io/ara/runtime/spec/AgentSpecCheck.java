@@ -46,7 +46,9 @@ import java.util.Set;
  *
  * <p><b>What it does not cover.</b> A wrong strategy name already fails loudly at the first
  * task ({@code ExecutionPlanner}). A tool hidden from an agent by an authorization scope still
- * counts as known: it exists, it is merely not visible to that caller.
+ * counts as known: it exists, it is merely not visible to that caller. {@code skillRefs} are not
+ * checked here: their form is already enforced by {@code AgentSpec}, and whether a skill exists is
+ * a question for the skill catalog, which belongs to the application, not to the runtime.
  *
  * <p>Stateless; thread-safe.
  */

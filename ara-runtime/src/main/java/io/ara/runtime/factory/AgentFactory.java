@@ -37,6 +37,7 @@ import io.ara.runtime.agent.AgentInstance;
 import io.ara.runtime.agent.AgentRegistry;
 import io.ara.runtime.agent.ContractEnforcingAgent;
 import io.ara.runtime.bus.DelegatingToolRegistry;
+import io.ara.runtime.contract.ContractToolRegistry;
 import io.ara.runtime.contract.KnowledgeBasePromptShaper;
 import io.ara.runtime.interceptor.AgentInterceptorChain;
 import io.ara.runtime.strategy.ExecutionPlanner;
@@ -278,7 +279,7 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
             return create(config, kbContract);
         }
 
-        AraAgent agent = instrumentTracing(buildInstance(config));
+        AraAgent agent = instrumentTracing(buildInstance(config, List.of()));
 
         registry.register(agent);
         log.info("Created agent [{}] type=[{}] strategy=[{}]",
@@ -294,11 +295,14 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
      * {@link ContractEnforcingAgent} decorator before registration, so every caller —
      * direct Java or {@link io.ara.core.bus.MessageBus} — passes through the
      * contract. When {@code contract} is {@code null} or {@link AgentContract#isEmpty()},
-     * this method is identical to {@link #create(AgentConfig)}.
+     * the agent is not wrapped. Either way the contract's {@link AgentContract#tools()} are
+     * added to the agent's tool registry.
      *
      * @param config   the agent configuration
      * @param contract the I/O contract; {@code null} is treated as {@link AgentContract#empty()}
      * @return the registered agent (possibly wrapped in a ContractEnforcingAgent)
+     * @throws IllegalArgumentException if a contract tool has the id of a tool the runtime already
+     *                                  provides
      */
     public AraAgent create(AgentConfig config, AgentContract contract) {
         Objects.requireNonNull(config, "config must not be null");
@@ -336,7 +340,7 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
             return replace(config, kbContract);
         }
 
-        AraAgent agent = instrumentTracing(buildInstance(config));
+        AraAgent agent = instrumentTracing(buildInstance(config, List.of()));
 
         AraAgent previous = registry.replace(agent);
         log.info("Replaced agent [{}] type=[{}] strategy=[{}] (displaced previous agent: {})",
@@ -375,15 +379,19 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
      * #llmTransports} registry (ADR-039 §3-4) — the only part of the wiring that varies
      * per session is which registry <em>version</em> gets pinned, not whether the tool
      * registry gets rebuilt.
+     *
+     * <p>{@code contractTools} are added on top of that registry ({@link ContractToolRegistry}),
+     * underneath the MCP tools and the approval, scope and tracing policies the session wiring
+     * adds, so they obey the same rules as every other tool.
      */
-    private AgentInstance buildInstance(AgentConfig config) {
+    private AgentInstance buildInstance(AgentConfig config, List<AraTool> contractTools) {
         requireApprovalGateIfAsked(config);
         // ADR-0091 D3: the scoped factory receives the session id instead of it being discarded
         // here; the unscoped factory keeps the old contract (same manager regardless of session).
         Function<SessionId, MemoryManager> sessionMemoryFactory = scopedMemoryManagerFactory != null
                 ? sid -> scopedMemoryManagerFactory.apply(new MemoryScope(config, sid))
                 : sid -> memoryManagerFactory.apply(config);
-        ToolRegistry toolRegistry = toolRegistryFactory.apply(config);
+        ToolRegistry toolRegistry = ContractToolRegistry.wrap(toolRegistryFactory.apply(config), contractTools);
         WiringFactory wiringFactory = new DefaultWiringFactory(
                 llmTransports, defaultLlmClientId, mcpTransports, mcpServers, cfg -> toolRegistry,
                 mediaStore, telemetry, artifactExtractor, circuitStates, toolPolicies);
@@ -433,7 +441,7 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
      */
     private AraAgent buildAndWrap(AgentConfig config, AgentContract contract) {
         boolean enforcing = contract != null && !contract.isEmpty();
-        AgentInstance inner = buildInstance(config);
+        AgentInstance inner = buildInstance(config, contract != null ? contract.tools() : List.of());
         return enforcing ? new ContractEnforcingAgent(inner, contract) : inner;
     }
 
