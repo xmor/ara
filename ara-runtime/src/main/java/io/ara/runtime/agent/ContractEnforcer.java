@@ -79,8 +79,17 @@ final class ContractEnforcer {
             log.debug("Agent [{}] task [{}]: output rejected ({}), repair attempt {}/{}",
                     inner.agentId().value(), task.taskId(), processedOutput.rejectionReason(),
                     attempt, contract.outputRepairAttempts());
-            AgentResponse retry = inner.execute(transformedTask.withInput(repairInput(
-                    transformedTask.input(), response.content(), processedOutput.rejectionReason())));
+            // The repair turn drops the native output schema: a response_format that forces the
+            // final JSON leaves the model no way to ask for a tool, and a repair that can only
+            // re-emit the rejected shape re-emits it verbatim. The schema still governs the
+            // repaired answer through the system prompt (OutputFormatEnforcer runs when the
+            // schema is not native) and the output chain, which re-validates the retry.
+            AgentTask repairTask = transformedTask
+                    .withInput(repairInput(transformedTask.input(), response.content(),
+                            processedOutput.rejectionReason()))
+                    .withHints(transformedTask.hints() == null ? null
+                            : transformedTask.hints().withOutputSchema(null, null, false));
+            AgentResponse retry = inner.execute(repairTask);
             total = accumulate(total, retry, start);
             if (!retry.isSuccess()) return total;
             if (sameAnswer(response.content(), retry.content())) {

@@ -76,15 +76,20 @@ class ContractRepairTest {
     }
 
     @Test
-    void repairAttempt_reusesTheShapedTask() {
+    void repairAttempt_reusesTheShapedTaskWithoutTheNativeSchema() {
         ScriptedAgent inner = new ScriptedAgent("{}", "{\"total\":1}");
 
         new ContractEnforcingAgent(inner, schemaContract(1)).execute(AgentTask.of("x"));
 
-        // outputSchema puts the schema in the hints; the repair attempt must keep it
-        assertNotNull(inner.tasks.get(1).hints());
-        assertEquals(inner.tasks.get(0).hints(), inner.tasks.get(1).hints());
+        // The repair turn keeps the shaped task — same id, same input shaping — but drops the
+        // native output schema: a response_format that forces the final JSON leaves the model no
+        // way to ask for a tool, so a repair that could only re-emit the rejected shape would
+        // re-emit it verbatim. The schema still governs the retry through the output chain.
         assertEquals(inner.tasks.get(0).taskId(), inner.tasks.get(1).taskId());
+        assertNotNull(inner.tasks.get(0).hints());
+        assertTrue(inner.tasks.get(0).hints().hasOutputSchema(), "the first call carries the schema");
+        assertFalse(inner.tasks.get(1).hints().hasOutputSchema(),
+                "the repair call must be able to answer with a tool call instead of the schema");
     }
 
     @Test
