@@ -61,14 +61,28 @@ public final class AgentSpecCheck {
      * client and output validator is registered on {@code runtime}.
      */
     public static List<String> problems(AgentSpec spec, AraRuntime runtime) {
+        return problems(spec, runtime, Set.of());
+    }
+
+    /**
+     * As {@link #problems(AgentSpec, AraRuntime)}, with the ids of the tools the agent's contract brings
+     * ({@code AgentContract.tools}) counted as registered. A tool the application builds for one agent — a
+     * shell bound to that agent's skills, say — is not in the runtime's registry, yet the operator lists it
+     * in {@code execution.tools} to turn it on, and it is there when the agent runs.
+     *
+     * @param contractTools the ids the agent's contract brings; empty when it brings none
+     */
+    public static List<String> problems(AgentSpec spec, AraRuntime runtime, Set<String> contractTools) {
         Objects.requireNonNull(spec, "spec must not be null");
         Objects.requireNonNull(runtime, "runtime must not be null");
+        Objects.requireNonNull(contractTools, "contractTools must not be null");
         AgentConfig config = spec.config();
         List<String> problems = new ArrayList<>();
         List<String> enabledTools = config.execution().enabledTools();
         Set<String> mcpTools = checkMcpServers(config.execution().mcpServerIds(), enabledTools, runtime, problems);
         for (String tool : enabledTools) {
-            if (!mcpTools.contains(tool) && runtime.toolRegistry().findById(tool).isEmpty()) {
+            if (!mcpTools.contains(tool) && !contractTools.contains(tool)
+                    && runtime.toolRegistry().findById(tool).isEmpty()) {
                 problems.add("tool '" + tool + "' (execution.tools) is not registered, so the agent would "
                         + "silently run without it");
             }

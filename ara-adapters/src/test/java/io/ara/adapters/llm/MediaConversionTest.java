@@ -205,6 +205,38 @@ class MediaConversionTest {
                 LlmMessage.user("read it", List.of(pdf))));
     }
 
+    // ── Files: named, never sent, never refused ──────────────────────────────
+
+    @Test
+    void an_attached_file_is_named_in_place_of_its_content_and_the_call_goes_on() {
+        MediaStore store = MediaStore.inMemory();
+        MediaRef docx = store.put("letter.docx", MediaTypes.forFileName("letter.docx"), new byte[] {'P', 'K'});
+
+        List<Content> contents = userContents(ToolConversionUtils.toNativeAwareChatMessages(
+                List.of(LlmMessage.user("convert it", List.of(docx))), contextWith(store),
+                new FakeClient("text-only", MediaTypes.ofKinds(MediaKind.TEXT))));
+
+        assertEquals(3, contents.size());
+        String note = assertInstanceOf(TextContent.class, contents.get(2)).text();
+        assertEquals("[" + docx.describe() + " is a file (" + docx.mimeType()
+                + "); its content is not shown to you]", note);
+    }
+
+    @Test
+    void a_file_a_tool_returned_is_a_line_of_the_tool_result_not_media() {
+        MediaStore store = MediaStore.inMemory();
+        MediaRef xlsx = store.put("out.xlsx", MediaTypes.forFileName("out.xlsx"), new byte[] {'P', 'K'});
+
+        List<ChatMessage> converted = ToolConversionUtils.toNativeAwareChatMessages(List.of(
+                        LlmMessage.user("make the sheet"),
+                        LlmMessage.tool("call_1", "workspace_shell", "exit code 0", List.of(xlsx))),
+                contextWith(store), fullyCapable());
+
+        assertEquals(2, converted.size(), "no user message of tool media follows: there is nothing to show");
+        var result = assertInstanceOf(dev.langchain4j.data.message.ToolExecutionResultMessage.class, converted.get(1));
+        assertTrue(result.text().contains(xlsx.describe() + " is a file"), result.text());
+    }
+
     private static List<Content> userContents(List<ChatMessage> converted) {
         return assertInstanceOf(UserMessage.class, converted.get(0)).contents();
     }

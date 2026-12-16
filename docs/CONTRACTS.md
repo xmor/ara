@@ -205,6 +205,15 @@ LlmClient viaGateway = AraLlmClientFactory.openAi()
 Guessing generously here is what produces the confusing failure, so the default guesses
 strictly: a refused PDF says so clearly, naming the type and the provider.
 
+**Files no model reads.** Office documents (`docx`, `xlsx`, `pptx`, OpenDocument), `zip`,
+`json` and `application/octet-stream` are accepted too, as `MediaKind.FILE`: a file a
+person hands to an agent's tools, or one those tools produce for the person to download.
+No client lists these types, and none needs to: a `FILE` is never sent to a model, on any
+provider. In its place the model reads one line — `letter.docx (id 3f9a1c2e7b4d) is a
+file (…); its content is not shown to you` — so it knows the file exists and does not
+answer as if it had read it. `MediaTypes.forFileName(name)` gives a file's type from its
+extension, `application/octet-stream` when the extension names no type of the vocabulary.
+
 **Cost across turns.** A document is paid for on the turn that introduced it. Replayed
 conversation turns name their attachments rather than re-sending them, while
 `ConversationTurn` keeps the reference so the file stays retrievable. To have the model

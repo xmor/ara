@@ -132,7 +132,9 @@ public final class ToolConversionUtils {
      * {@code client.supportedMediaTypes()} does not list raises a non-retryable
      * {@link LlmException} here, before the request object exists and therefore before any
      * HTTP call. The attachment is never dropped and never downgraded to text: doing so
-     * yields a fluent, plausible answer about a document the model never saw.
+     * yields a fluent, plausible answer about a document the model never saw. A
+     * {@link MediaKind#FILE} is the exception by definition: no model reads one, so it is
+     * replaced by a line that names it and says its content is not shown.
      *
      * @param messages the ARA conversation history, oldest first
      * @param context  the call context; supplies {@link LlmCallContext#mediaResolver()}
@@ -152,7 +154,8 @@ public final class ToolConversionUtils {
                 continue;
             }
             for (MediaRef ref : m.media()) {
-                if (!supported.contains(ref.mimeType())) {
+                // A FILE is never sent to any model (MediaKind.FILE): it is named, not refused.
+                if (ref.kind() != MediaKind.FILE && !supported.contains(ref.mimeType())) {
                     throw LlmException.unsupportedMediaType(
                             client.providerId(), ref.mimeType(), ref.name(), supported);
                 }
@@ -199,7 +202,9 @@ public final class ToolConversionUtils {
         List<MediaRef> shown = new ArrayList<>(m.media().size());
         StringBuilder text = new StringBuilder(m.content() != null ? m.content() : "");
         for (MediaRef ref : m.media()) {
-            if (supported.contains(ref.mimeType())) {
+            if (ref.kind() == MediaKind.FILE) {
+                text.append("\n[").append(fileNote(ref)).append("]");
+            } else if (supported.contains(ref.mimeType())) {
                 shown.add(ref);
             } else {
                 // The "Attached:" line of the tool text already names it; this says why the
@@ -318,6 +323,10 @@ public final class ToolConversionUtils {
      */
     private static void addLabelled(List<MediaRef> media, MediaResolver resolver, List<Content> out) {
         for (MediaRef ref : media) {
+            if (ref.kind() == MediaKind.FILE) {
+                out.add(TextContent.from("[" + fileNote(ref) + "]"));
+                continue;
+            }
             if (ref.kind() != MediaKind.TEXT) {
                 out.add(TextContent.from("[" + ref.describe() + "]"));
             }
@@ -335,7 +344,18 @@ public final class ToolConversionUtils {
                     : PdfFileContent.from(base64(ref, resolver), ref.mimeType());
             case TEXT -> TextContent.from(
                     "--- " + ref.name() + " ---\n" + decodeText(ref, resolver));
+            // addLabelled names a FILE and never gets here; the case keeps the switch exhaustive.
+            case FILE -> TextContent.from("[" + fileNote(ref) + "]");
         };
+    }
+
+    /**
+     * What the model is told in place of a {@link MediaKind#FILE}: that it exists, under which name and id,
+     * and that its content is not in the conversation. Without the note a model asked about an attached
+     * {@code .docx} would answer as if it had read it; with it, it can say so, or hand the file to a tool.
+     */
+    static String fileNote(MediaRef ref) {
+        return ref.describe() + " is a file (" + ref.mimeType() + "); its content is not shown to you";
     }
 
     private static String base64(MediaRef ref, MediaResolver resolver) {

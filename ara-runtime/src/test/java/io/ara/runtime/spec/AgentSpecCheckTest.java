@@ -76,6 +76,15 @@ class AgentSpecCheckTest {
     }
 
     @Test
+    void aToolTheContractBrings_isKnown_andOnlyThatOne() {
+        List<String> problems = AgentSpecCheck.problems(spec("main", "search", "workspace_shell", "use_folder"),
+                runtime(), java.util.Set.of("workspace_shell"));
+
+        assertEquals(1, problems.size(), problems::toString);
+        assertTrue(problems.get(0).contains("'use_folder'"), problems.get(0));
+    }
+
+    @Test
     void aMisspeltModel_isReported_withTheRegisteredNames() {
         List<String> problems = AgentSpecCheck.problems(spec("tpyo", "search"), runtime());
 

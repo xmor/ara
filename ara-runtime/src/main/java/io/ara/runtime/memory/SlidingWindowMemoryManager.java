@@ -96,7 +96,9 @@ public final class SlidingWindowMemoryManager extends AbstractMemoryManager {
     private static final Map<MediaKind, Integer> TOKENS_PER_MEDIA = Map.of(
             MediaKind.IMAGE,    1_500,
             MediaKind.DOCUMENT, 6_000,
-            MediaKind.TEXT,     4_000
+            MediaKind.TEXT,     4_000,
+            // Never sent: the model reads one line naming the file.
+            MediaKind.FILE,     30
     );
 
     private final int            maxTokens;

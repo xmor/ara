@@ -51,4 +51,30 @@ class MediaTypesTest {
         assertThrows(UnsupportedOperationException.class,
                 () -> MediaTypes.allowed().add("audio/mpeg"));
     }
+
+    @Test
+    void office_documents_and_archives_are_files_that_no_model_reads() {
+        assertEquals(MediaKind.FILE, MediaTypes.kindOf(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"));
+        assertEquals(MediaKind.FILE, MediaTypes.kindOf("application/vnd.oasis.opendocument.spreadsheet"));
+        assertEquals(MediaKind.FILE, MediaTypes.kindOf("application/zip"));
+        assertEquals(MediaKind.FILE, MediaTypes.kindOf(MediaTypes.OCTET_STREAM));
+        assertTrue(MediaTypes.ofKinds(MediaKind.IMAGE, MediaKind.DOCUMENT, MediaKind.TEXT).stream()
+                .noneMatch(t -> MediaTypes.kindOf(t) == MediaKind.FILE),
+                "a client that lists the readable kinds never lists a file type");
+    }
+
+    @Test
+    void a_file_name_gives_its_type_by_extension_and_octet_stream_otherwise() {
+        assertEquals("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                MediaTypes.forFileName("report.XLSX"));
+        assertEquals("image/jpeg", MediaTypes.forFileName("scan.jpeg"));
+        assertEquals("text/csv", MediaTypes.forFileName("a.b.csv"));
+        assertEquals(MediaTypes.OCTET_STREAM, MediaTypes.forFileName("Makefile"));
+        assertEquals(MediaTypes.OCTET_STREAM, MediaTypes.forFileName("archive.tar.gz"));
+        assertEquals(MediaTypes.OCTET_STREAM, MediaTypes.forFileName("trailing."));
+        for (String ext : java.util.List.of("png", "pdf", "md", "docx", "pptx", "odt", "odp", "zip", "json")) {
+            assertNotNull(MediaTypes.kindOf(MediaTypes.forFileName("x." + ext)), ext + " maps into the vocabulary");
+        }
+    }
 }
