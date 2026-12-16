@@ -231,11 +231,22 @@ final class RuntimeAssembler {
     /**
      * Builds the {@link ToolRegistry} exposed via {@link AraRuntime#toolRegistry()} for
      * discovery purposes — see that method's javadoc for the three cases.
+     *
+     * <p>With a media store, the media tools ({@code view_media}, {@code zoom_region}) are
+     * resolvable here too, through the same {@code MediaToolRegistry} the per-agent chain
+     * carries: a spec check ({@code AgentSpecCheck}) asks this registry whether an enabled
+     * tool exists, and an agent listing a media tool must not be told it would silently run
+     * without one the runtime would have added. The per-agent catalogue still lists them
+     * only when the agent names them — this wrapper only makes {@code findById} answer.
      */
     private ToolRegistry discoveryRegistry(Map<String, ToolRegistry> perAgentRegistries) {
-        if (b.toolRegistry != null) return b.toolRegistry;
-        if (b.toolRegistryFactory != null) return new AggregatingToolRegistry(perAgentRegistries);
-        return ToolRegistry.empty();
+        ToolRegistry registry = b.toolRegistry != null ? b.toolRegistry
+                : b.toolRegistryFactory != null ? new AggregatingToolRegistry(perAgentRegistries)
+                : ToolRegistry.empty();
+        if (b.mediaStore != io.ara.core.media.MediaStore.noop()) {
+            registry = new io.ara.runtime.media.MediaToolRegistry(registry);
+        }
+        return registry;
     }
 
     /** Registers the built-in strategies (react, respact, plan_execute, reflexion, reflact), RAG variants, and any extras. */
