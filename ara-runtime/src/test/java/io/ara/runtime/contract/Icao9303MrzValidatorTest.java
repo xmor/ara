@@ -435,6 +435,29 @@ class Icao9303MrzValidatorTest {
     }
 
     @Test
+    void withoutTheDoubleFiller_thePrintedGivenNamesTellWhereTheSurnameEnds() {
+        io.ara.core.agent.processor.ProcessingResult result = Icao9303MrzValidator.rejecting().process(
+                specimenAnswer("\"surname\":\"ERIKSSON\",\"name\":\"ANNA MARIA\",", "ERIKSSON<LINDQVIST<ANNA<MARIA"));
+
+        io.ara.core.agent.processor.ProcessingResult.Reject reject =
+                org.junit.jupiter.api.Assertions.assertInstanceOf(
+                        io.ara.core.agent.processor.ProcessingResult.Reject.class, result);
+        org.junit.jupiter.api.Assertions.assertTrue(reject.reason().contains("second surname"), reject.reason());
+    }
+
+    @Test
+    void withoutTheDoubleFiller_aCompleteSurnameOrAnUnknownEnd_isNotRejected() {
+        for (String printed : java.util.List.of(
+                "\"surname\":\"ERIKSSON LINDQVIST\",\"name\":\"ANNA MARIA\",",
+                "\"surname\":\"ERIKSSON\",\"name\":\"SOFIA\",",
+                "\"surname\":\"ERIKSSON\",\"name\":null,")) {
+            org.junit.jupiter.api.Assertions.assertInstanceOf(io.ara.core.agent.processor.ProcessingResult.Pass.class,
+                    Icao9303MrzValidator.rejecting().process(specimenAnswer(printed, "ERIKSSON<LINDQVIST<ANNA<MARIA")),
+                    printed);
+        }
+    }
+
+    @Test
     void aSurnameThatWasNotRead_isNotRejected() {
         assertSurnameAccepted(null, "ERIKSSON<LINDQVIST<<ANNA<MARIA");
     }

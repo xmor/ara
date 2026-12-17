@@ -257,19 +257,33 @@ public final class Icao9303MrzValidator implements OutputProcessor {
      * would reject good answers over an accent or a cut-off name. This is the one difference that
      * none of those produce: the printed words are all there, in order, and the MRZ has more.
      *
-     * <p>Only when the name row has given names. Without the {@code <<} that separates them, the
-     * decoder reads the whole row as the surname, and the given names would look like surnames the
-     * answer missed.
+     * <p>Where the surname of the MRZ ends is told by the {@code <<} before the given names, and a
+     * model copying the row often writes a single {@code <} there. The decoder then reads the whole
+     * row as surname, so the end is found from the other side: the given names printed on the
+     * document, when the row ends with them. A row that shows neither is not judged, since its
+     * given names would look like surnames the answer missed.
      */
     private static boolean surnameMissesWords(ObjectNode root, JsonNode decoded) {
         JsonNode printed = root.path(SURNAME);
-        if (!printed.isTextual() || decoded.path("given_names").asText("").isEmpty()) {
+        if (!printed.isTextual()) {
             return false;
         }
         List<String> printedWords = nameWords(printed.asText());
-        List<String> mrzWords = nameWords(decoded.path(SURNAME).asText(""));
+        List<String> mrzWords = mrzSurnameWords(root, decoded);
         return !printedWords.isEmpty() && printedWords.size() < mrzWords.size()
                 && mrzWords.subList(0, printedWords.size()).equals(printedWords);
+    }
+
+    /** The words of the MRZ's surname, empty when the name row does not show where the surname ends. */
+    private static List<String> mrzSurnameWords(ObjectNode root, JsonNode decoded) {
+        List<String> words = nameWords(decoded.path(SURNAME).asText(""));
+        if (!decoded.path("given_names").asText("").isEmpty()) {
+            return words;
+        }
+        List<String> givenNames = nameWords(root.path("name").asText(""));
+        int end = words.size() - givenNames.size();
+        boolean endsWithThem = !givenNames.isEmpty() && end > 0 && words.subList(end, words.size()).equals(givenNames);
+        return endsWithThem ? words.subList(0, end) : List.of();
     }
 
     /** The words of a name as an MRZ would hold them: no accents, no apostrophes, a hyphen between words. */
