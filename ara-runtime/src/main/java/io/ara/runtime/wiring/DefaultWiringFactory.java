@@ -17,6 +17,7 @@ import io.ara.runtime.factory.CircuitBreakerLlmClient;
 import io.ara.runtime.factory.CircuitStateRegistry;
 import io.ara.runtime.factory.FailoverLlmClient;
 import io.ara.runtime.llm.LoggingLlmClient;
+import io.ara.runtime.llm.ImageFitLlmClient;
 import io.ara.runtime.llm.MediaResolvingLlmClient;
 import io.ara.runtime.llm.ProfileBoundLlmClient;
 
@@ -294,8 +295,13 @@ public final class DefaultWiringFactory implements WiringFactory {
             // anything, so a resolver backed by it fails exactly as the call context's own
             // default already does. Wrapping anyway would add a layer with no behaviour to it
             // and would change the identity of the leased client that callers can observe.
+            //
+            // Images are shrunk to a ceiling at the same point, for the same reason: every agent's
+            // client passes here, so every agent sends a vision model images of a bounded size
+            // (ImageFitLlmClient says why), and the stored originals stay whole for zoom_region.
+            // Inside the resolver, because it reads the images' bytes through it.
             if (mediaStore != MediaStore.noop()) {
-                llm = new MediaResolvingLlmClient(llm, mediaStore);
+                llm = new MediaResolvingLlmClient(new ImageFitLlmClient(llm, ImageFitLlmClient.DEFAULT_MAX_SIDE_PX), mediaStore);
             }
 
             List<AraTool> mcpTools = new ArrayList<>();

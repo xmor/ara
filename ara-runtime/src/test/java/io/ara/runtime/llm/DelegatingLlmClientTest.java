@@ -56,7 +56,8 @@ class DelegatingLlmClientTest {
                 new Object[]{"InterceptingLlmClient", (Function<LlmClient, LlmClient>) d -> new InterceptingLlmClient(
                         d, AgentInterceptorChain.empty(), () -> (AgentExecutionContext) null)},
                 new Object[]{"MediaResolvingLlmClient", (Function<LlmClient, LlmClient>) d ->
-                        new MediaResolvingLlmClient(d, MediaStore.noop())}
+                        new MediaResolvingLlmClient(d, MediaStore.noop())},
+                new Object[]{"ImageFitLlmClient", (Function<LlmClient, LlmClient>) d -> new ImageFitLlmClient(d, 2000)}
         );
     }
 

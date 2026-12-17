@@ -212,26 +212,35 @@ public final class PdfPages {
                 } catch (IOException | RuntimeException e) {
                     throw new IOException("page " + (i + 1) + ": " + explain(e), e);
                 }
-                Page asJpeg = jpeg ? new Page(jpeg(image, i), JPEG) : null;
-                Page asPng = png ? new Page(png(image, i), PNG) : null;
-                pages.add(asPng == null ? asJpeg : asJpeg == null || asPng.bytes().length <= asJpeg.bytes().length ? asPng : asJpeg);
+                pages.add(smallest(image, png, jpeg, "page " + (i + 1)));
             }
             return pages;
         }
     }
 
-    private static byte[] png(BufferedImage image, int index) throws IOException {
+    /**
+     * Encodes {@code image} as PNG, as JPEG, or both keeping the smaller; at least one of the two must be asked.
+     *
+     * @param what names the image in an error ("page 3")
+     */
+    static Page smallest(BufferedImage image, boolean png, boolean jpeg, String what) throws IOException {
+        Page asJpeg = jpeg ? new Page(jpeg(image, what), JPEG) : null;
+        Page asPng = png ? new Page(png(image, what), PNG) : null;
+        return asPng == null ? asJpeg : asJpeg == null || asPng.bytes().length <= asJpeg.bytes().length ? asPng : asJpeg;
+    }
+
+    private static byte[] png(BufferedImage image, String what) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         if (!ImageIO.write(image, "png", out)) {
-            throw new IOException("no PNG writer is available to render page " + (index + 1));
+            throw new IOException("no PNG writer is available to encode " + what);
         }
         return out.toByteArray();
     }
 
-    private static byte[] jpeg(BufferedImage image, int index) throws IOException {
+    private static byte[] jpeg(BufferedImage image, String what) throws IOException {
         var writers = ImageIO.getImageWritersByFormatName("jpeg");
         if (!writers.hasNext()) {
-            throw new IOException("no JPEG writer is available to render page " + (index + 1));
+            throw new IOException("no JPEG writer is available to encode " + what);
         }
         ImageWriter writer = writers.next();
         ImageWriteParam param = writer.getDefaultWriteParam();
