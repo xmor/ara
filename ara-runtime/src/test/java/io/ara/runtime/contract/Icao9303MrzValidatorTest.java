@@ -399,4 +399,79 @@ class Icao9303MrzValidatorTest {
         io.ara.core.agent.processor.ProcessingResult result = Icao9303MrzValidator.rejecting().process(answer);
         return ((io.ara.core.agent.processor.ProcessingResult.Reject) result).reason();
     }
+
+    // ── A surname read only in part ────────────────────────────────────────────────────────────────
+
+    @Test
+    void aSecondSurnameMissingFromThePrintedReading_isRejected_namingTheSurname() {
+        io.ara.core.agent.processor.ProcessingResult result = withSurname("ERIKSSON", "ERIKSSON<LINDQVIST<<ANNA<MARIA");
+
+        io.ara.core.agent.processor.ProcessingResult.Reject reject =
+                (io.ara.core.agent.processor.ProcessingResult.Reject) result;
+        org.junit.jupiter.api.Assertions.assertTrue(reject.reason().contains("second surname"), reject.reason());
+        org.junit.jupiter.api.Assertions.assertFalse(reject.reason().contains("LINDQVIST"),
+                "the MRZ value is never handed to the model");
+        org.junit.jupiter.api.Assertions.assertTrue(reject.fallback().contains("\"fields\":[\"surname\"]"), reject.fallback());
+    }
+
+    @Test
+    void theWholeSurname_passes_howeverItsWordsAreJoined() {
+        assertSurnameAccepted("ERIKSSON LINDQVIST", "ERIKSSON<LINDQVIST<<ANNA<MARIA");
+        assertSurnameAccepted("Eriksson-Lindqvist", "ERIKSSON<LINDQVIST<<ANNA<MARIA");
+        assertSurnameAccepted("D'ERIKSSON", "DERIKSSON<<ANNA<MARIA");
+        assertSurnameAccepted("\u00c9RIKSSON", "ERIKSSON<<ANNA<MARIA");
+    }
+
+    @Test
+    void differencesATransliterationOrATruncationCanCause_areNotRejected() {
+        assertSurnameAccepted("M\u00dcLLER", "MUELLER<<ANNA<MARIA");
+        assertSurnameAccepted("ERIKSSON LINDQVIST", "ERIKSSON<LINDQ<<ANNA<MARIA");
+        assertSurnameAccepted("ERIK", "ERIKSSON<<ANNA<MARIA");
+    }
+
+    @Test
+    void aNameRowWithoutTheDoubleFiller_isNotReadAsMissingSurnames() {
+        assertSurnameAccepted("ERIKSSON", "ERIKSSON<ANNA<MARIA");
+    }
+
+    @Test
+    void aSurnameThatWasNotRead_isNotRejected() {
+        assertSurnameAccepted(null, "ERIKSSON<LINDQVIST<<ANNA<MARIA");
+    }
+
+    @Test
+    void aMissingSecondSurnameAndAWrongDate_areReportedTogether() {
+        io.ara.core.agent.processor.ProcessingResult.Reject reject =
+                (io.ara.core.agent.processor.ProcessingResult.Reject) Icao9303MrzValidator.rejecting().process(
+                        specimenAnswer("\"surname\":\"ERIKSSON\",\"expiry_date\":\"1999-01-01\",",
+                                "ERIKSSON<LINDQVIST<<ANNA<MARIA"));
+        org.junit.jupiter.api.Assertions.assertTrue(reject.reason().contains("expiry_date"), reject.reason());
+        org.junit.jupiter.api.Assertions.assertTrue(reject.reason().contains("second surname"), reject.reason());
+        org.junit.jupiter.api.Assertions.assertTrue(
+                reject.fallback().contains("\"fields\":[\"expiry_date\",\"surname\"]"), reject.fallback());
+    }
+
+    @Test
+    void theReportingValidator_doesNotRejectAShortSurname() {
+        org.junit.jupiter.api.Assertions.assertInstanceOf(io.ara.core.agent.processor.ProcessingResult.Pass.class,
+                new Icao9303MrzValidator().process(
+                        specimenAnswer("\"surname\":\"ERIKSSON\",", "ERIKSSON<LINDQVIST<<ANNA<MARIA")));
+    }
+
+    private static void assertSurnameAccepted(String printed, String mrzNames) {
+        org.junit.jupiter.api.Assertions.assertInstanceOf(io.ara.core.agent.processor.ProcessingResult.Pass.class,
+                withSurname(printed, mrzNames), printed + " against " + mrzNames);
+    }
+
+    private static io.ara.core.agent.processor.ProcessingResult withSurname(String printed, String mrzNames) {
+        String field = printed == null ? "\"surname\":null," : "\"surname\":\"" + printed + "\",";
+        return Icao9303MrzValidator.rejecting().process(specimenAnswer(field, mrzNames));
+    }
+
+    /** The ICAO specimen passport, with the given printed fields and name row: names have no check digit. */
+    private static String specimenAnswer(String printedFields, String mrzNames) {
+        String names = "P<UTO" + mrzNames;
+        return "{" + printedFields + "\"mrz\":{\"present\":true,\"lines\":[\"" + names + "<".repeat(44 - names.length())
+                + "\",\"L898902C36UTO7408122F1204159ZE184226B<<<<<10\"]}}";
+    }
 }

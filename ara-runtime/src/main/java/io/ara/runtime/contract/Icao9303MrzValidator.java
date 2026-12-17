@@ -176,11 +176,19 @@ public final class Icao9303MrzValidator implements OutputProcessor {
             // check-digit failure is, seen from the other side. The zoom decides, never the MRZ value.
             if (rejectOnCoveredFieldFailure) {
                 List<String> divergent = divergentCoveredFields(root, decoded);
-                if (!divergent.isEmpty()) {
-                    outcome.put("status", "failed").putArray("fields").addAll(
-                            divergent.stream().map(f -> com.fasterxml.jackson.databind.node.TextNode.valueOf(f))
-                                    .toList());
-                    return ProcessingResult.rejectOrKeep(divergenceReason(divergent), root.toString());
+                boolean surnameCut = surnameMissesWords(root, decoded);
+                if (!divergent.isEmpty() || surnameCut) {
+                    ArrayNode fields = outcome.put("status", "failed").putArray("fields");
+                    divergent.forEach(fields::add);
+                    List<String> reasons = new ArrayList<>();
+                    if (!divergent.isEmpty()) {
+                        reasons.add(divergenceReason(divergent));
+                    }
+                    if (surnameCut) {
+                        fields.add(SURNAME);
+                        reasons.add(surnameReason());
+                    }
+                    return ProcessingResult.rejectOrKeep(String.join(" Also: ", reasons), root.toString());
                 }
             }
         } else {
@@ -238,6 +246,51 @@ public final class Icao9303MrzValidator implements OutputProcessor {
             }
         }
         return divergent;
+    }
+
+    private static final String SURNAME = "surname";
+
+    /**
+     * Whether the printed surname in the answer is only the beginning of the one in the MRZ: a
+     * person with two surnames, of which the model read the first. Names carry no check digit and
+     * the MRZ writes them transliterated and sometimes truncated, so comparing them for equality
+     * would reject good answers over an accent or a cut-off name. This is the one difference that
+     * none of those produce: the printed words are all there, in order, and the MRZ has more.
+     *
+     * <p>Only when the name row has given names. Without the {@code <<} that separates them, the
+     * decoder reads the whole row as the surname, and the given names would look like surnames the
+     * answer missed.
+     */
+    private static boolean surnameMissesWords(ObjectNode root, JsonNode decoded) {
+        JsonNode printed = root.path(SURNAME);
+        if (!printed.isTextual() || decoded.path("given_names").asText("").isEmpty()) {
+            return false;
+        }
+        List<String> printedWords = nameWords(printed.asText());
+        List<String> mrzWords = nameWords(decoded.path(SURNAME).asText(""));
+        return !printedWords.isEmpty() && printedWords.size() < mrzWords.size()
+                && mrzWords.subList(0, printedWords.size()).equals(printedWords);
+    }
+
+    /** The words of a name as an MRZ would hold them: no accents, no apostrophes, a hyphen between words. */
+    private static List<String> nameWords(String name) {
+        String plain = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "")
+                .replaceAll("['\u2019`]", "")
+                .toUpperCase(java.util.Locale.ROOT);
+        return java.util.Arrays.stream(plain.split("[^A-Z]+")).filter(word -> !word.isEmpty()).toList();
+    }
+
+    /**
+     * Why a surname shorter than the MRZ's rejects the answer. Unlike a covered field there is no
+     * check digit to say who is right, so the reason asks for a look and allows the same answer.
+     */
+    private static String surnameReason() {
+        return "the surname you reported is only the first part of the one in the MRZ, so you may have missed "
+                + "a second surname, printed after the first or on the line below. Do not copy it from the MRZ. "
+                + "If the zoom_region tool is available to you, whether the document is a PDF or an image, call "
+                + "it on the printed surname, with a region tall enough for two lines, and report the whole "
+                + "surname as printed. If the print really holds only what you reported, keep it.";
     }
 
     /**
