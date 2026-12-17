@@ -370,4 +370,33 @@ class Icao9303MrzValidatorTest {
         assertEquals("row 2 holds characters an MRZ never has (only A-Z, 0-9 and '<'): '*'",
                 answer.path("mrz_check").path("reason").asText());
     }
+
+    /**
+     * Scans and phone photos arrive as jpg or png, and {@code zoom_region} crops those too: a
+     * rejection that offered the tool only for a PDF would tell the model not to look closer.
+     */
+    @Test
+    void everyRejectionOffersTheZoomForImagesAsWellAsPdfs() {
+        String checkDigits = rejectionOf("""
+                {"mrz":{"present":true,"lines":[
+                "P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<",
+                "L898902C36UTO7408122F1204150ZE184226B<<<<<10"]}}""");
+        String divergence = rejectionOf("""
+                {"expiry_date":"1999-01-01","mrz":{"present":true,"lines":[
+                "P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<",
+                "L898902C36UTO7408122F1204159ZE184226B<<<<<10"]}}""");
+        String shape = rejectionOf("""
+                {"mrz":{"present":true,"lines":["TOO SHORT"]}}""");
+
+        for (String reason : java.util.List.of(checkDigits, divergence, shape)) {
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    reason.contains("zoom_region tool is available to you, whether the document is a PDF or an image"),
+                    reason);
+        }
+    }
+
+    private static String rejectionOf(String answer) {
+        io.ara.core.agent.processor.ProcessingResult result = Icao9303MrzValidator.rejecting().process(answer);
+        return ((io.ara.core.agent.processor.ProcessingResult.Reject) result).reason();
+    }
 }

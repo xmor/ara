@@ -203,7 +203,7 @@ public final class Icao9303MrzValidator implements OutputProcessor {
         return "the MRZ rows you transcribed are not self-consistent: the ICAO 9303 check digits of "
                 + failed + " do not match, so at least one character was misread — in the MRZ rows or in the "
                 + "printed field, and the check digits cannot say which. Do not copy the MRZ value over the "
-                + "printed field. If the zoom_region tool is available to you and the document is a PDF: call it "
+                + "printed field. If the zoom_region tool is available to you, whether the document is a PDF or an image, call it "
                 + "on the region of each failed printed field (date of birth and expiry date sit in the date row, "
                 + "the document number in its own row) and read the crop; then call it on each MRZ row alone — a "
                 + "thin band holding one row — and copy that row character by character exactly as printed, "
@@ -248,8 +248,8 @@ public final class Icao9303MrzValidator implements OutputProcessor {
     private static String divergenceReason(List<String> divergent) {
         return "the MRZ check digits pass, so the MRZ reads its fields correctly, and on " + divergent
                 + " the printed field you reported disagrees with it: the print was misread. Do not copy the "
-                + "MRZ value over the printed field. If the zoom_region tool is available to you and the "
-                + "document is a PDF, call it on the region of each divergent printed field (date of birth and "
+                + "MRZ value over the printed field. If the zoom_region tool is available to you, whether the "
+                + "document is a PDF or an image, call it on the region of each divergent printed field (date of birth and "
                 + "expiry date sit in the date row, the document number in its own row) and read the crop; then "
                 + "answer again, reporting what the zoomed crop prints. If zoom_region is not available, "
                 + "re-transcribe the divergent printed fields from the images as carefully as you can, keeping "
@@ -264,8 +264,8 @@ public final class Icao9303MrzValidator implements OutputProcessor {
     private static String shapeRejectionReason() {
         return "the MRZ rows you transcribed have the wrong shape (an ICAO 9303 MRZ is 3 rows of 30, "
                 + "2 of 36 or 2 of 44 characters), so the zone was misread — possibly because the rows were too "
-                + "small to read. If the zoom_region tool is available to you and the document is a PDF, call it "
-                + "on each MRZ row alone (the strip of monospaced characters, usually the lower part of the "
+                + "small to read. If the zoom_region tool is available to you, whether the document is a PDF or an image, "
+                + "call it on each MRZ row alone (the strip of monospaced characters, usually the lower part of the "
                 + "document: a thin band holding one row) and copy that row character by character exactly as "
                 + "printed, " + ROW_RULE + " Then answer again. If zoom_region is not available, re-transcribe the "
                 + "MRZ rows from the images as carefully as you can, counting their characters.";
