@@ -1288,6 +1288,13 @@ final class ReactExecutionSupport {
         // travels in the sink's terminal completion, which this path used to ignore.
         LlmCompletion streamed = streamedCompletion.get();
         String reasoning = streamed != null ? streamed.reasoning() : null;
+        // A model may write a sentence and then call a tool in the same response. The text came as tokens, the
+        // calls only in the terminal completion: without them the sentence would be taken for the final answer
+        // and the run would end with the tool never called.
+        if (streamed != null && streamed.hasToolCall()) {
+            return new LlmCompletion(text, estPromptTokens, estOutputTokens, streamed.finishReason(),
+                    streamed.toolCallJson(), streamed.toolCallId(), streamed.toolCalls(), true, reasoning);
+        }
         return new LlmCompletion(text, estPromptTokens, estOutputTokens, "stop", null, null, List.of(), true, reasoning);
     }
 

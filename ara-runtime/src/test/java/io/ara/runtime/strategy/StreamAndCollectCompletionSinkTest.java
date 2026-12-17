@@ -28,6 +28,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * through the sink (native tool-call streaming — GLM-style tool-call deltas with no text
  * tokens), {@code streamAndCollect} must reuse it instead of re-issuing the whole call in
  * blocking mode. Only a stream that is blank AND leaves the sink empty may fall back.
+ *
+ * <p>A stream can also carry both: a sentence ("Let me check:") and then a tool call. The
+ * call must survive the text, otherwise the sentence is taken for the final answer.
  */
 class StreamAndCollectCompletionSinkTest {
 
@@ -37,10 +40,16 @@ class StreamAndCollectCompletionSinkTest {
     /** Streams no text at all; records whether the blocking fallback complete() is reached. */
     private static final class ToolCallOnlyStreamClient implements LlmClient {
         final LlmCompletion streamedCompletion;
+        final List<String> tokens;
         final AtomicInteger completeCalls = new AtomicInteger();
 
         ToolCallOnlyStreamClient(LlmCompletion streamedCompletion) {
+            this(streamedCompletion, List.of());
+        }
+
+        ToolCallOnlyStreamClient(LlmCompletion streamedCompletion, List<String> tokens) {
             this.streamedCompletion = streamedCompletion;
+            this.tokens = tokens;
         }
 
         @Override
@@ -56,6 +65,7 @@ class StreamAndCollectCompletionSinkTest {
                 @Override public void request(long n) {
                     if (started) return;
                     started = true;
+                    tokens.forEach(subscriber::onNext);
                     if (context != null && context.hasCompletionSink()) {
                         context.completionSink().accept(streamedCompletion);
                     }
@@ -71,7 +81,11 @@ class StreamAndCollectCompletionSinkTest {
     private record Run(LlmCompletion result, LlmClient client) {}
 
     private static Run run(LlmCompletion streamedCompletion) throws InterruptedException {
-        ToolCallOnlyStreamClient llm = new ToolCallOnlyStreamClient(streamedCompletion);
+        return run(streamedCompletion, List.of());
+    }
+
+    private static Run run(LlmCompletion streamedCompletion, List<String> tokens) throws InterruptedException {
+        ToolCallOnlyStreamClient llm = new ToolCallOnlyStreamClient(streamedCompletion, tokens);
         AgentConfig config = AgentConfig.defaults()
                 .primaryLlm(LlmProfile.builder().modelId("stub").streamingEnabled(true).build())
                 .executionTimeout(Duration.ofSeconds(5))
@@ -113,6 +127,27 @@ class StreamAndCollectCompletionSinkTest {
         Run run = run(textlessNoCall);
 
         assertEquals("blocking fallback reached", run.result().text());
+    }
+
+    @Test
+    void textFollowedByAToolCall_keepsBoth() throws InterruptedException {
+        String text = "Let me delegate this:";
+        LlmCompletion streamed = new LlmCompletion(text, 100, 200, "tool_calls", null, "call-1", TOOL_CALL);
+        Run run = run(streamed, List.of("Let me ", "delegate this:"));
+
+        assertEquals(text, run.result().text());
+        assertEquals(TOOL_CALL, run.result().toolCalls(), "the call must not be lost behind the text");
+        assertTrue(run.result().hasToolCall());
+        assertEquals(0, ((ToolCallOnlyStreamClient) run.client()).completeCalls.get());
+    }
+
+    @Test
+    void textWithoutAToolCall_isStillAPlainAnswer() throws InterruptedException {
+        Run run = run(new LlmCompletion("Done.", 100, 200, "stop", null), List.of("Done."));
+
+        assertEquals("Done.", run.result().text());
+        assertEquals("stop", run.result().finishReason());
+        assertTrue(!run.result().hasToolCall());
     }
 
     @Test
