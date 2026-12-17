@@ -135,11 +135,11 @@ class ZoomRegionToolTest {
 
         assertTrue(out.isSuccess(), out.content());
         java.awt.image.BufferedImage zoomed = ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(0))));
-        // The region is 40% x 20% of an A4 page (238 x 168 pt): drawn so its longest side is the cap, it is
-        // 1600 px wide at 484 DPI — the whole page at that scale would be 4000 px.
-        assertEquals(ZoomRegionTool.MAX_SIDE_PX, zoomed.getWidth(), "the longest side fills the cap");
+        // The region is 40% x 20% of an A4 page, with its margin 267 x 189 pt: drawn so its longest side is the
+        // cap, it is 1600 px wide at 432 DPI — the whole page at that scale would be 4000 px.
+        assertEquals(ZoomRegionTool.MAX_SIDE_PX, zoomed.getWidth(), 1, "the longest side fills the cap");
         assertEquals(1132, zoomed.getHeight(), 2, "the region's proportions");
-        assertTrue(out.content().contains("at 484 DPI"), out.content());
+        assertTrue(out.content().contains("at 432 DPI"), out.content());
     }
 
     @Test
@@ -150,17 +150,17 @@ class ZoomRegionToolTest {
         AgentTask task = AgentTask.of("zoom").withRunContext(io.ara.core.agent.RunContext.empty()
                 .withOpaque(io.ara.core.agent.RunContext.MEDIA_ACCESS_KEY, new SessionMediaAccess(store, List.of(pdfRef))));
 
-        // 20% x 10%: 119 pt wide, drawn at 968 DPI to fill the cap.
+        // 20% x 10%: 133 pt wide with its margin, drawn at 864 DPI to fill the cap.
         ToolResult band = new ZoomRegionTool().execute("""
                 {"media_id":"%s","page":0,"x1":0.3,"y1":0.45,"x2":0.5,"y2":0.55}""".formatted(pdfRef.shortId()), task);
-        // 5% x 2%: 30 pt wide, which would need 3870 DPI to fill the cap: drawn at the highest resolution instead.
+        // 5% x 2%: 33 pt wide with its margin, which would need 3450 DPI to fill the cap: drawn at the highest resolution instead.
         ToolResult line = new ZoomRegionTool().execute("""
                 {"media_id":"%s","page":0,"x1":0.35,"y1":0.47,"x2":0.40,"y2":0.49}""".formatted(pdfRef.shortId()), task);
 
-        assertTrue(band.content().contains("at 968 DPI"), band.content());
+        assertTrue(band.content().contains("at 864 DPI"), band.content());
         assertTrue(line.content().contains("at 1200 DPI"), line.content());
         java.awt.image.BufferedImage lineImage = ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, line.media().get(0))));
-        assertEquals(496, lineImage.getWidth(), 2, "30 pt at 1200 DPI");
+        assertEquals(556, lineImage.getWidth(), 2, "33 pt at 1200 DPI");
     }
 
     @Test
@@ -172,7 +172,7 @@ class ZoomRegionToolTest {
         AgentTask task = AgentTask.of("zoom").withRunContext(io.ara.core.agent.RunContext.empty()
                 .withOpaque(io.ara.core.agent.RunContext.MEDIA_ACCESS_KEY, new SessionMediaAccess(store, List.of(pdfRef))));
 
-        // x 0.2–0.6 is 119–357 pt; y 0.4–0.6 from the top is 337–505 pt.
+        // With the margin, x 0.2–0.6 is drawn as 105–371 pt and y 0.4–0.6 from the top as 327–515 pt.
         ToolResult out = new ZoomRegionTool().execute("""
                 {"media_id":"%s","page":0,"x1":0.2,"y1":0.4,"x2":0.6,"y2":0.6}""".formatted(pdfRef.shortId()), task);
 
@@ -186,9 +186,9 @@ class ZoomRegionToolTest {
             }
         }
         double w = image.getWidth(), h = image.getHeight();
-        assertEquals((200 - 119.06) / 238.11, minX / w, 0.01, "left end of the bar");
-        assertEquals((300 - 119.06) / 238.11, maxX / w, 0.01, "right end of the bar");
-        assertEquals((442 - 336.76) / 168.38, (minY + maxY) / 2.0 / h, 0.01, "height of the bar");
+        assertEquals((200 - 104.77) / 266.69, minX / w, 0.01, "left end of the bar");
+        assertEquals((300 - 104.77) / 266.69, maxX / w, 0.01, "right end of the bar");
+        assertEquals((442 - 326.65) / 188.58, (minY + maxY) / 2.0 / h, 0.01, "height of the bar");
     }
 
     @Test
@@ -239,8 +239,37 @@ class ZoomRegionToolTest {
         assertTrue(out.isSuccess(), out.content());
         assertTrue(out.content().contains("no detail"), out.content());
         java.awt.image.BufferedImage zoomed = ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(0))));
-        assertEquals(1000, zoomed.getWidth());
-        assertEquals(1000, zoomed.getHeight());
+        assertEquals(1060, zoomed.getWidth(), "half the image, plus the margin on the side that is not an edge");
+        assertEquals(1000, zoomed.getHeight(), "the whole height: there is nothing beyond the edges to add");
+    }
+
+    // ── The margin ─────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    void aRegionInsideThePage_getsTheMarginOnAllFourSides() throws Exception {
+        MediaStore store = MediaStore.inMemory();
+        MediaRef img = store.put("scan.png", "image/png", pngOf(1000, 1000));
+
+        ToolResult out = tool.execute("""
+                {"media_id":"%s","x1":0.3,"y1":0.4,"x2":0.7,"y2":0.6}""".formatted(img.shortId()), taskSeeing(store, img));
+
+        java.awt.image.BufferedImage crop = ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(0))));
+        assertEquals(448, crop.getWidth(), 1, "400 px asked for, 24 more on each side");
+        assertEquals(224, crop.getHeight(), 1, "200 px asked for, 12 more above and below");
+    }
+
+    @Test
+    void theMarginStopsAtTheEdgesOfThePage() throws Exception {
+        MediaStore store = MediaStore.inMemory();
+        MediaRef img = store.put("scan.png", "image/png", pngOf(1000, 1000));
+
+        ToolResult out = tool.execute("""
+                {"media_id":"%s","x1":0.0,"y1":0.0,"x2":1.0,"y2":1.0}""".formatted(img.shortId()), taskSeeing(store, img));
+
+        assertTrue(out.isSuccess(), out.content());
+        java.awt.image.BufferedImage crop = ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(0))));
+        assertEquals(1000, crop.getWidth());
+        assertEquals(1000, crop.getHeight());
     }
 
     // ── Several regions in one call ────────────────────────────────────────────────────────────────────
@@ -265,8 +294,8 @@ class ZoomRegionToolTest {
         assertEquals(2, out.media().size());
         assertEquals("scan - first_field zoom.png", out.media().get(0).name());
         assertEquals("scan - second_field zoom.png", out.media().get(1).name());
-        assertEquals(1000, ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(0)))).getWidth());
-        assertEquals(500, ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(1)))).getWidth());
+        assertEquals(1060, ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(0)))).getWidth());
+        assertEquals(560, ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(1)))).getWidth());
         String[] notes = out.content().split("\n");
         assertTrue(notes[0].startsWith("Image 1, first_field: "), out.content());
         assertTrue(notes[1].startsWith("Image 2, second_field: "), out.content());

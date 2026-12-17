@@ -66,6 +66,13 @@ import javax.imageio.ImageIO;
  * label in its name. The cap is small because the more crops come back together, the easier they are to mix up.
  * A call with the coordinates at the top level, the form the tool had before, is read as one unlabelled region.
  *
+ * <h2>A margin around what was asked</h2>
+ * <p>A model places its region by eye on a downscaled page, and a region a little short cuts the last characters
+ * of what it wanted to read: the next turn is spent asking for the same thing again, wider. So every region is
+ * drawn with {@link #MARGIN} of its own width added on the left and on the right and as much of its height above
+ * and below, stopping at the edges of the page. It is a share of the region and not of the page, so a thin band
+ * around one line of text stays a thin band and does not take in the lines next to it.
+ *
  * <h2>Limits are refused, not applied</h2>
  * <p>Same rule as {@link PdfPages}: coordinates outside 0–1 or an empty region are refused with the reason
  * rather than clamped; a page that does not exist is refused; the longest side of the crop is capped at
@@ -92,6 +99,8 @@ public final class ZoomRegionTool implements AraTool {
     public static final float MAX_ZOOM_DPI = 1200f;
     /** The longest side of the crop, in pixels: above what a vision model keeps of an image, bounded tokens. */
     public static final int MAX_SIDE_PX = 1600;
+    /** How much of its own width, and height, a region is extended by on each side. */
+    static final double MARGIN = 0.06;
     /** The most regions one call may ask for. */
     public static final int MAX_REGIONS = 3;
     /** A label is a field name, not a sentence: it goes into the crop's file name and its note. */
@@ -275,7 +284,14 @@ public final class ZoomRegionTool implements AraTool {
             if (c[2] - c[0] <= 0 || c[3] - c[1] <= 0) {
                 throw new IllegalArgumentException("Invalid arguments: the region is empty; x2 must exceed x1 and y2 exceed y1");
             }
-            return new Region(c[0], c[1], c[2], c[3]);
+            // After the checks: they are about what the caller asked for, and the margin is ours.
+            return new Region(c[0], c[1], c[2], c[3]).withMargin();
+        }
+
+        private Region withMargin() {
+            double dx = (x2 - x1) * MARGIN;
+            double dy = (y2 - y1) * MARGIN;
+            return new Region(Math.max(0, x1 - dx), Math.max(0, y1 - dy), Math.min(1, x2 + dx), Math.min(1, y2 + dy));
         }
     }
 
