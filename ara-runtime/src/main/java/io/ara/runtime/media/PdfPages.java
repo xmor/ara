@@ -6,8 +6,6 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
-import org.apache.pdfbox.rendering.ImageType;
-import org.apache.pdfbox.rendering.PDFRenderer;
 
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -40,7 +38,8 @@ import java.util.concurrent.TimeoutException;
  * <h2>Limits are refused, not applied</h2>
  * A PDF with more pages than {@link Options#maxPages()} is <em>refused</em> with the reason. Cutting it would let the model answer
  * about ten pages of forty without anyone knowing: the same rule supportedMediaTypes() follows: never degrade in silence. A page that cannot be
- * rendered also fails the whole document, for the same reason.
+ * rendered also fails the whole document, for the same reason, and so does a page with an image that cannot be decoded (see
+ * {@link StrictPdfRenderer}).
  *
  * <h2>What keeps it safe to run on a stranger's file</h2>
  * <ul>
@@ -197,7 +196,7 @@ public final class PdfPages {
                 throw new IOException("the PDF has " + total + " pages and at most " + options.maxPages()
                         + " can be given to the model as images: split it or raise the limit");
             }
-            PDFRenderer renderer = new PDFRenderer(doc);
+            StrictPdfRenderer renderer = new StrictPdfRenderer(doc);
             // A scan is often a 600 DPI image drawn on a page we draw at 150: decoding it whole costs seconds and hundreds of MB for
             // pixels that are thrown away. Letting PDFBox decode a JPEG at the reduced size it will be drawn at gives the same page, in
             // a fraction of the time (about 4 to 10 times faster on a 600 DPI A4 scan); it needs no rewrite of the PDF first.
@@ -209,7 +208,7 @@ public final class PdfPages {
                 }
                 BufferedImage image;
                 try {
-                    image = renderer.renderImage(i, scaleFor(doc.getPage(i), options), ImageType.RGB);
+                    image = renderer.drawRgb(i, scaleFor(doc.getPage(i), options));
                 } catch (IOException | RuntimeException e) {
                     throw new IOException("page " + (i + 1) + ": " + explain(e), e);
                 }

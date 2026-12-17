@@ -113,6 +113,22 @@ class ZoomRegionToolTest {
         assertTrue(inkInZoom > 0, "the bar must be inside the region");
     }
 
+    @Test
+    void aPageWhoseImageCannotBeDecoded_isRefused_insteadOfZoomingIntoABlank() throws Exception {
+        MediaStore store = MediaStore.inMemory();
+        MediaRef pdfRef = store.put("document.pdf", "application/pdf",
+                PdfPagesTest.pdfWithUnreadableImage(org.apache.pdfbox.cos.COSName.JPX_DECODE));
+        AgentTask task = AgentTask.of("zoom").withRunContext(io.ara.core.agent.RunContext.empty().withOpaque(
+                io.ara.core.agent.RunContext.MEDIA_ACCESS_KEY, new SessionMediaAccess(store, List.of(pdfRef))));
+
+        ToolResult out = tool.execute("""
+                {"media_id":"%s","page":0,"x1":0.2,"y1":0.4,"x2":0.6,"y2":0.6}
+                """.formatted(pdfRef.shortId()), task);
+
+        assertFalse(out.isSuccess(), out.content());
+        assertTrue(out.media().isEmpty());
+    }
+
     private static byte[] zoomBytesOf(MediaStore store, MediaRef ref) {
         return store.get(ref.mediaId()).orElseThrow();
     }

@@ -11,8 +11,6 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
-import org.apache.pdfbox.rendering.ImageType;
-import org.apache.pdfbox.rendering.PDFRenderer;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -356,7 +354,7 @@ public final class ZoomRegionTool implements AraTool {
             if (page >= doc.getNumberOfPages()) {
                 throw new IOException("page " + (page + 1) + ": the PDF has " + doc.getNumberOfPages() + " pages");
             }
-            PDFRenderer renderer = new PDFRenderer(doc);
+            StrictPdfRenderer renderer = new StrictPdfRenderer(doc);
             // Subsampling like PdfPages: a scan is a big image drawn small, decode it at the size it is drawn.
             renderer.setSubsamplingAllowed(true);
             PDPage pdPage = doc.getPage(page);
@@ -404,9 +402,9 @@ public final class ZoomRegionTool implements AraTool {
         }
     }
 
-    private static BufferedImage drawPage(PDFRenderer renderer, int page, float scale) throws IOException {
+    private static BufferedImage drawPage(StrictPdfRenderer renderer, int page, float scale) throws IOException {
         try {
-            return renderer.renderImage(page, scale, ImageType.RGB);
+            return renderer.drawRgb(page, scale);
         } catch (IOException | RuntimeException e) {
             throw new IOException("page " + (page + 1) + ": " + explain(e), e);
         }

@@ -147,6 +147,55 @@ public class PdfPagesTest {
         assertTrue(said.contains("JPEG 2000") && said.contains("jai-imageio"), said);
     }
 
+    /**
+     * A one-page PDF drawing an image whose declared filter is {@code filter} and whose bytes are not an image at all. The page's
+     * structure is sound: only the picture cannot be decoded, which is the case PDFBox logs and draws past.
+     */
+    public static byte[] pdfWithUnreadableImage(org.apache.pdfbox.cos.COSName filter) throws IOException {
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage(PDRectangle.A4);
+            doc.addPage(page);
+            var stream = new org.apache.pdfbox.pdmodel.common.PDStream(doc);
+            try (var raw = stream.getCOSObject().createRawOutputStream()) {
+                raw.write(new byte[] {1, 2, 3, 4});
+            }
+            var dictionary = stream.getCOSObject();
+            dictionary.setItem(org.apache.pdfbox.cos.COSName.TYPE, org.apache.pdfbox.cos.COSName.XOBJECT);
+            dictionary.setItem(org.apache.pdfbox.cos.COSName.SUBTYPE, org.apache.pdfbox.cos.COSName.IMAGE);
+            dictionary.setItem(org.apache.pdfbox.cos.COSName.FILTER, filter);
+            dictionary.setInt(org.apache.pdfbox.cos.COSName.WIDTH, 100);
+            dictionary.setInt(org.apache.pdfbox.cos.COSName.HEIGHT, 100);
+            dictionary.setInt(org.apache.pdfbox.cos.COSName.BITS_PER_COMPONENT, 8);
+            dictionary.setItem(org.apache.pdfbox.cos.COSName.COLORSPACE, org.apache.pdfbox.cos.COSName.DEVICERGB);
+            var image = new org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject(stream, null);
+            try (PDPageContentStream content = new PDPageContentStream(doc, page)) {
+                content.drawImage(image, 0, 0, 595, 842);
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            doc.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test
+    void anImageWithNoDecoderInstalled_failsThePage_insteadOfDrawingItBlank() throws IOException {
+        // No JPEG 2000 reader is on this module's classpath, as in an application that did not add one.
+        byte[] pdf = pdfWithUnreadableImage(org.apache.pdfbox.cos.COSName.JPX_DECODE);
+
+        IOException e = assertThrows(IOException.class, () -> PdfPages.toPng(pdf, 1));
+
+        assertTrue(e.getMessage().startsWith("page 1: ") && e.getMessage().contains("cannot read"), e.getMessage());
+    }
+
+    @Test
+    void aDamagedImage_failsThePage_insteadOfDrawingItBlank() throws IOException {
+        byte[] pdf = pdfWithUnreadableImage(org.apache.pdfbox.cos.COSName.DCT_DECODE);
+
+        IOException e = assertThrows(IOException.class, () -> PdfPages.toPng(pdf, 1));
+
+        assertTrue(e.getMessage().startsWith("page 1: "), e.getMessage());
+    }
+
     @Test
     void whenItTakesLongerThanTheTimeLimit_itFailsWithTheReason() throws IOException {
         var options = new PdfPages.Options(5, 150f, 2000, java.time.Duration.ofNanos(1));
