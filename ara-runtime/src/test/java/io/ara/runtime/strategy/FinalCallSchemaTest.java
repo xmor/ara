@@ -72,12 +72,43 @@ class FinalCallSchemaTest {
                 .withProvider("p").finalCallOutputJsonSchema());
     }
 
+    @Test
+    void theLastCallIsHeldToTheSchemaAsTheFirstWouldHaveBeen_nameAndStrictnessIncluded() {
+        LlmExecutionHints strict = LlmExecutionHints.forSchema(SCHEMA, "invoice", true);
+
+        Run first = execute(true, strict, 2);
+        Run repair = execute(true, strict.withOutputSchemaOnFinalCallOnly(), 2);
+
+        LlmCallContext last = repair.contexts().get(repair.contexts().size() - 1);
+        assertEquals("invoice", last.outputSchemaName());
+        assertEquals(true, last.strictSchema());
+        LlmCallContext firstTurnLast = first.contexts().get(first.contexts().size() - 1);
+        assertEquals(firstTurnLast.outputSchemaName(), last.outputSchemaName());
+        assertEquals(firstTurnLast.strictSchema(), last.strictSchema());
+    }
+
+    @Test
+    void aFinalCallSchemaWithoutANameIsCalledOutput_andIsNotStrict() {
+        Run run = execute(true, LlmExecutionHints.forSchema(SCHEMA).withOutputSchemaOnFinalCallOnly(), 1);
+
+        LlmCallContext last = run.contexts().get(run.contexts().size() - 1);
+        assertEquals("output", last.outputSchemaName());
+        assertEquals(false, last.strictSchema());
+    }
+
     /**
      * Runs ReAct with a model that calls a tool {@code toolTurns} times and then answers, and
      * describes what each request carried.
      */
     private static List<String> run(boolean nativeSchema, LlmExecutionHints hints, int toolTurns) {
+        return execute(nativeSchema, hints, toolTurns).calls();
+    }
+
+    private record Run(List<String> calls, List<LlmCallContext> contexts) { }
+
+    private static Run execute(boolean nativeSchema, LlmExecutionHints hints, int toolTurns) {
         List<String> calls = new ArrayList<>();
+        List<LlmCallContext> contexts = new ArrayList<>();
         LlmClient llm = new LlmClient() {
             @Override
             public LlmCompletion complete(List<LlmMessage> messages, LlmCallContext context) {
@@ -85,6 +116,7 @@ class FinalCallSchemaTest {
                 String schema = context.hasOutputSchema() ? "schema" : "";
                 String both = tools.isEmpty() || schema.isEmpty() ? tools + schema : tools + "+" + schema;
                 calls.add(both.isEmpty() ? "bare" : both);
+                contexts.add(context);
                 return calls.size() <= toolTurns
                         ? new LlmCompletion("{\"tool_id\":\"look\",\"arguments\":{}}", 5, 5, "tool_calls", null)
                         : new LlmCompletion("{\"total\":1}", 5, 5, "stop", null);
@@ -103,7 +135,7 @@ class FinalCallSchemaTest {
         MemoryManager memory = new InMemoryMemoryManager();
         memory.appendToWorkingMemory("user", "sum");
         new ReactStrategy().execute(task, llm, memory, registry(), config);
-        return calls;
+        return new Run(calls, contexts);
     }
 
     private static ToolRegistry registry() {

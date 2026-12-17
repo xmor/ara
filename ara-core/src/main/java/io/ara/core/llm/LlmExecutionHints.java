@@ -26,14 +26,24 @@ public record LlmExecutionHints(
         List<String> stopSequences,
         Integer      seed,
         String       llmProviderOverride,
-        String       finalCallOutputJsonSchema
+        String       finalCallOutputJsonSchema,
+        String       finalCallOutputSchemaName,
+        boolean      finalCallStrictSchema
 ) {
     /** Hints without a final-call schema. */
     public LlmExecutionHints(String outputJsonSchema, String outputSchemaName, boolean strictSchema,
                              Double temperatureOverride, List<String> stopSequences, Integer seed,
                              String llmProviderOverride) {
         this(outputJsonSchema, outputSchemaName, strictSchema,
-                temperatureOverride, stopSequences, seed, llmProviderOverride, null);
+                temperatureOverride, stopSequences, seed, llmProviderOverride, null, null, false);
+    }
+
+    /** Hints with a final-call schema, called as the schema of every call is: by default name and strictness. */
+    public LlmExecutionHints(String outputJsonSchema, String outputSchemaName, boolean strictSchema,
+                             Double temperatureOverride, List<String> stopSequences, Integer seed,
+                             String llmProviderOverride, String finalCallOutputJsonSchema) {
+        this(outputJsonSchema, outputSchemaName, strictSchema,
+                temperatureOverride, stopSequences, seed, llmProviderOverride, finalCallOutputJsonSchema, null, false);
     }
 
     public static LlmExecutionHints empty() {
@@ -67,35 +77,37 @@ public record LlmExecutionHints(
 
     public LlmExecutionHints withOutputSchema(String schema, String name, boolean strict) {
         return new LlmExecutionHints(schema, name, strict,
-                temperatureOverride, stopSequences, seed, llmProviderOverride, finalCallOutputJsonSchema);
+                temperatureOverride, stopSequences, seed, llmProviderOverride, finalCallOutputJsonSchema, finalCallOutputSchemaName, finalCallStrictSchema);
     }
 
     /**
-     * These hints with the output schema, if any, moved from every call to the final call only.
+     * These hints with the output schema, if any, moved from every call to the final call only, with the name and the
+     * strictness it had: the last call is held to the schema as the first would have been.
      */
     public LlmExecutionHints withOutputSchemaOnFinalCallOnly() {
         if (outputJsonSchema == null) return this;
         return new LlmExecutionHints(null, null, false,
-                temperatureOverride, stopSequences, seed, llmProviderOverride, outputJsonSchema);
+                temperatureOverride, stopSequences, seed, llmProviderOverride,
+                outputJsonSchema, outputSchemaName, strictSchema);
     }
 
     public LlmExecutionHints withTemperature(double temperature) {
         return new LlmExecutionHints(outputJsonSchema, outputSchemaName, strictSchema,
-                temperature, stopSequences, seed, llmProviderOverride, finalCallOutputJsonSchema);
+                temperature, stopSequences, seed, llmProviderOverride, finalCallOutputJsonSchema, finalCallOutputSchemaName, finalCallStrictSchema);
     }
 
     public LlmExecutionHints withStopSequences(List<String> stops) {
         return new LlmExecutionHints(outputJsonSchema, outputSchemaName, strictSchema,
-                temperatureOverride, stops, seed, llmProviderOverride, finalCallOutputJsonSchema);
+                temperatureOverride, stops, seed, llmProviderOverride, finalCallOutputJsonSchema, finalCallOutputSchemaName, finalCallStrictSchema);
     }
 
     public LlmExecutionHints withSeed(int seed) {
         return new LlmExecutionHints(outputJsonSchema, outputSchemaName, strictSchema,
-                temperatureOverride, stopSequences, seed, llmProviderOverride, finalCallOutputJsonSchema);
+                temperatureOverride, stopSequences, seed, llmProviderOverride, finalCallOutputJsonSchema, finalCallOutputSchemaName, finalCallStrictSchema);
     }
 
     public LlmExecutionHints withProvider(String providerId) {
         return new LlmExecutionHints(outputJsonSchema, outputSchemaName, strictSchema,
-                temperatureOverride, stopSequences, seed, providerId, finalCallOutputJsonSchema);
+                temperatureOverride, stopSequences, seed, providerId, finalCallOutputJsonSchema, finalCallOutputSchemaName, finalCallStrictSchema);
     }
 }

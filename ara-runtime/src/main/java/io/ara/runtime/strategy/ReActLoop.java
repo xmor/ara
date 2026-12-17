@@ -128,7 +128,8 @@ abstract class ReActLoop {
         if (hints == null || hints.finalCallOutputJsonSchema() == null || !forced.nativeJsonSchema()) {
             return forced;
         }
-        return forced.withOutputSchema(hints.finalCallOutputJsonSchema(), "output", false);
+        String name = hints.finalCallOutputSchemaName() != null ? hints.finalCallOutputSchemaName() : "output";
+        return forced.withOutputSchema(hints.finalCallOutputJsonSchema(), name, hints.finalCallStrictSchema());
     }
 
     /**
