@@ -19,6 +19,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executors;
@@ -57,6 +58,14 @@ import javax.imageio.ImageIO;
  * places in front of the model like any tool-produced image ({@code ToolReturnsImageExample} shows the whole
  * flow).
  *
+ * <h2>Several regions in one call</h2>
+ * <p>A call takes up to {@link #MAX_REGIONS} regions, each with a label. Every tool call is a turn with the
+ * model, which pays for the whole conversation again, so re-reading two fields in two calls costs about twice
+ * what re-reading them in one does. The label exists for the way back: with several crops in one result the
+ * model has to know which image is which field, so each crop carries its number and label in its note and its
+ * label in its name. The cap is small because the more crops come back together, the easier they are to mix up.
+ * A call with the coordinates at the top level, the form the tool had before, is read as one unlabelled region.
+ *
  * <h2>Limits are refused, not applied</h2>
  * <p>Same rule as {@link PdfPages}: coordinates outside 0–1 or an empty region are refused with the reason
  * rather than clamped; a page that does not exist is refused; the longest side of the crop is capped at
@@ -83,6 +92,10 @@ public final class ZoomRegionTool implements AraTool {
     public static final float MAX_ZOOM_DPI = 1200f;
     /** The longest side of the crop, in pixels: above what a vision model keeps of an image, bounded tokens. */
     public static final int MAX_SIDE_PX = 1600;
+    /** The most regions one call may ask for. */
+    public static final int MAX_REGIONS = 3;
+    /** A label is a field name, not a sentence: it goes into the crop's file name and its note. */
+    private static final int MAX_LABEL_CHARS = 40;
     /** How long the render of one page may take — the same per-document budget as {@link PdfPages#DEFAULT_TIMEOUT}. */
     public static final Duration TIMEOUT = Duration.ofSeconds(60);
     /** The longest side of the page drawn while zooming, in pixels: bounds the transient buffer of a huge page. */
@@ -96,11 +109,13 @@ public final class ZoomRegionTool implements AraTool {
 
     @Override
     public String description() {
-        return "Re-renders a region of a document you have already seen, at a much higher resolution, and shows "
-                + "you the zoomed crop. Use it when a small printed detail is hard to read or a check reported a "
-                + "possible misreading: give the id printed next to the document's name, the page (0-based, PDF "
-                + "only) and the region as fractions of the page (0 the left or top edge, 1 the right or bottom). "
-                + "The crop you get back replaces no value: read it and report what it prints.";
+        return "Re-renders regions of a document you have already seen, at a much higher resolution, and shows "
+                + "you the zoomed crops. Use it when a small printed detail is hard to read or a check reported a "
+                + "possible misreading. Give the id printed next to the document's name and up to " + MAX_REGIONS
+                + " regions, each with a label naming what you want to read and its position as fractions of the "
+                + "page (0 the left or top edge, 1 the right or bottom). If you need to re-read several fields, ask "
+                + "for all of them in one call. You get one image per region, numbered and labelled in the same "
+                + "order. A crop replaces no value: read it and report what it prints.";
     }
 
     @Override
@@ -110,14 +125,27 @@ public final class ZoomRegionTool implements AraTool {
                   "type": "object",
                   "properties": {
                     "media_id": { "type": "string", "description": "Id of the document, as printed in \\"(id xxxxxxxxxxxx)\\"" },
-                    "page":     { "type": "integer", "description": "Page to zoom, 0-based (PDF only; omit for an image)" },
-                    "x1":       { "type": "number", "description": "Left edge of the region, 0 to 1" },
-                    "y1":       { "type": "number", "description": "Top edge of the region, 0 to 1" },
-                    "x2":       { "type": "number", "description": "Right edge of the region, 0 to 1 (must exceed x1)" },
-                    "y2":       { "type": "number", "description": "Bottom edge of the region, 0 to 1 (must exceed y1)" }
+                    "regions": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": %d,
+                      "description": "The regions to zoom, one image each",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": { "type": "string", "description": "What you want to read there, e.g. the name of the field" },
+                          "page":  { "type": "integer", "description": "Page of the region, 0-based (PDF only; omit for an image)" },
+                          "x1":    { "type": "number", "description": "Left edge of the region, 0 to 1" },
+                          "y1":    { "type": "number", "description": "Top edge of the region, 0 to 1" },
+                          "x2":    { "type": "number", "description": "Right edge of the region, 0 to 1 (must exceed x1)" },
+                          "y2":    { "type": "number", "description": "Bottom edge of the region, 0 to 1 (must exceed y1)" }
+                        },
+                        "required": ["label", "x1", "y1", "x2", "y2"]
+                      }
+                    }
                   },
-                  "required": ["media_id", "x1", "y1", "x2", "y2"]
-                }""";
+                  "required": ["media_id", "regions"]
+                }""".formatted(MAX_REGIONS);
     }
 
     @Override
@@ -141,9 +169,9 @@ public final class ZoomRegionTool implements AraTool {
         if (id == null || !id.isTextual() || id.asText().isBlank()) {
             return ToolResult.failure(TOOL_ID, "Invalid arguments: missing required text field 'media_id'");
         }
-        Region region;
+        List<Request> requests;
         try {
-            region = Region.of(args);
+            requests = Request.allOf(args);
         } catch (IllegalArgumentException e) {
             return ToolResult.failure(TOOL_ID, e.getMessage());
         }
@@ -155,15 +183,74 @@ public final class ZoomRegionTool implements AraTool {
             }
             byte[] bytes = access.read(source);   // a uri-backed reference says here that its bytes are not ours
             String mime = source.mimeType();
-            Crop crop = PdfPages.PNG.equals(mime) || PdfPages.JPEG.equals(mime)
-                    ? cropImage(source.name(), bytes, region)
-                    : renderPdf(source.name(), bytes, region, args.get("page"));
-            MediaRef zoomed = access.put(crop.name(), PdfPages.PNG, crop.bytes());
-            return ToolResult.success(TOOL_ID, crop.note(), List.of(zoomed));
+            boolean image = PdfPages.PNG.equals(mime) || PdfPages.JPEG.equals(mime);
+            // Every crop is made before any is stored: a region that cannot be drawn fails the call
+            // without leaving the crops of the others in the session.
+            List<Crop> crops = new ArrayList<>();
+            for (Request request : requests) {
+                crops.add(image
+                        ? cropImage(source.name(), bytes, request.region())
+                        : renderPdf(source.name(), bytes, request.region(), request.page()));
+            }
+            List<MediaRef> zoomed = new ArrayList<>();
+            List<String> notes = new ArrayList<>();
+            for (int i = 0; i < crops.size(); i++) {
+                Crop crop = crops.get(i);
+                String label = requests.get(i).label();
+                zoomed.add(access.put(nameFor(crop.name(), label), PdfPages.PNG, crop.bytes()));
+                notes.add(label == null && crops.size() == 1
+                        ? crop.note()
+                        : "Image " + (i + 1) + (label == null ? "" : ", " + label) + ": " + crop.note());
+            }
+            return ToolResult.success(TOOL_ID, String.join("\n", notes), zoomed);
         } catch (IllegalArgumentException | IllegalStateException e) {
             return ToolResult.failure(TOOL_ID, e.getMessage());
         } catch (Exception e) {
             return ToolResult.failure(TOOL_ID, "Could not zoom: " + e.getMessage());
+        }
+    }
+
+    private static String nameFor(String cropName, String label) {
+        if (label == null) {
+            return cropName;
+        }
+        String safe = label.replaceAll("[^\\p{L}\\p{N}_. -]", "_");
+        return cropName.replaceFirst(" ?zoom\\.png$", "") + " - " + safe + " zoom.png";
+    }
+
+    /** One region asked for: where it is, on which page, and what the caller called it ({@code null} if nothing). */
+    private record Request(String label, JsonNode page, Region region) {
+
+        static List<Request> allOf(JsonNode args) {
+            JsonNode regions = args.get("regions");
+            if (regions == null || regions.isNull()) {
+                return List.of(new Request(null, args.get("page"), Region.of(args)));
+            }
+            if (!regions.isArray() || regions.isEmpty() || regions.size() > MAX_REGIONS) {
+                throw new IllegalArgumentException("Invalid arguments: 'regions' must be a list of 1 to "
+                        + MAX_REGIONS + " regions");
+            }
+            List<Request> requests = new ArrayList<>();
+            for (int i = 0; i < regions.size(); i++) {
+                JsonNode item = regions.get(i);
+                Region region;
+                try {
+                    region = Region.of(item);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("Region " + (i + 1) + ": " + e.getMessage());
+                }
+                // A page given once, beside the list, is the page of every region that names none.
+                requests.add(new Request(labelOf(item), item.has("page") ? item.get("page") : args.get("page"), region));
+            }
+            return requests;
+        }
+
+        private static String labelOf(JsonNode item) {
+            String label = item.path("label").asText("").strip();
+            if (label.isEmpty()) {
+                return null;
+            }
+            return label.length() > MAX_LABEL_CHARS ? label.substring(0, MAX_LABEL_CHARS) : label;
         }
     }
 

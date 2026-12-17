@@ -243,6 +243,113 @@ class ZoomRegionToolTest {
         assertEquals(1000, zoomed.getHeight());
     }
 
+    // ── Several regions in one call ────────────────────────────────────────────────────────────────────
+
+    private static AgentTask taskSeeing(MediaStore store, MediaRef ref) {
+        return AgentTask.of("zoom").withRunContext(io.ara.core.agent.RunContext.empty()
+                .withOpaque(io.ara.core.agent.RunContext.MEDIA_ACCESS_KEY, new SessionMediaAccess(store, List.of(ref))));
+    }
+
+    @Test
+    void severalRegions_comeBackAsOneImageEach_numberedAndLabelledInOrder() throws Exception {
+        MediaStore store = MediaStore.inMemory();
+        MediaRef img = store.put("scan.png", "image/png", pngOf(2000, 1000));
+
+        ToolResult out = tool.execute("""
+                {"media_id":"%s","regions":[
+                  {"label":"first_field","x1":0.0,"y1":0.0,"x2":0.5,"y2":1.0},
+                  {"label":"second_field","x1":0.5,"y1":0.0,"x2":0.75,"y2":0.5}]}
+                """.formatted(img.shortId()), taskSeeing(store, img));
+
+        assertTrue(out.isSuccess(), out.content());
+        assertEquals(2, out.media().size());
+        assertEquals("scan - first_field zoom.png", out.media().get(0).name());
+        assertEquals("scan - second_field zoom.png", out.media().get(1).name());
+        assertEquals(1000, ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(0)))).getWidth());
+        assertEquals(500, ImageIO.read(new ByteArrayInputStream(zoomBytesOf(store, out.media().get(1)))).getWidth());
+        String[] notes = out.content().split("\n");
+        assertTrue(notes[0].startsWith("Image 1, first_field: "), out.content());
+        assertTrue(notes[1].startsWith("Image 2, second_field: "), out.content());
+    }
+
+    @Test
+    void aRegionWithoutALabel_isStillNumbered() throws Exception {
+        MediaStore store = MediaStore.inMemory();
+        MediaRef img = store.put("scan.png", "image/png", pngOf(800, 600));
+
+        ToolResult out = tool.execute("""
+                {"media_id":"%s","regions":[
+                  {"x1":0.0,"y1":0.0,"x2":0.5,"y2":1.0},
+                  {"x1":0.5,"y1":0.0,"x2":1.0,"y2":1.0}]}
+                """.formatted(img.shortId()), taskSeeing(store, img));
+
+        assertTrue(out.isSuccess(), out.content());
+        assertTrue(out.content().startsWith("Image 1: "), out.content());
+        assertTrue(out.content().contains("\nImage 2: "), out.content());
+    }
+
+    @Test
+    void eachRegion_canNameItsOwnPage_andAPageBesideTheListIsTheDefault() throws Exception {
+        byte[] pdf;
+        try (PDDocument doc = new PDDocument()) {
+            doc.addPage(new PDPage(PDRectangle.A4));
+            doc.addPage(new PDPage(PDRectangle.A4));
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            doc.save(bytes);
+            pdf = bytes.toByteArray();
+        }
+        MediaStore store = MediaStore.inMemory();
+        MediaRef ref = store.put("document.pdf", "application/pdf", pdf);
+
+        ToolResult out = tool.execute("""
+                {"media_id":"%s","page":1,"regions":[
+                  {"label":"a","x1":0.1,"y1":0.1,"x2":0.5,"y2":0.3},
+                  {"label":"b","page":0,"x1":0.1,"y1":0.1,"x2":0.5,"y2":0.3}]}
+                """.formatted(ref.shortId()), taskSeeing(store, ref));
+
+        assertTrue(out.isSuccess(), out.content());
+        assertTrue(out.content().contains("Image 1, a: Zoomed document page 2 "), out.content());
+        assertTrue(out.content().contains("Image 2, b: Zoomed document page 1 "), out.content());
+    }
+
+    @Test
+    void oneBadRegion_refusesTheWholeCall_namingIt() throws Exception {
+        MediaStore store = MediaStore.inMemory();
+        MediaRef img = store.put("scan.png", "image/png", pngOf(800, 600));
+
+        ToolResult out = tool.execute("""
+                {"media_id":"%s","regions":[
+                  {"label":"ok","x1":0.0,"y1":0.0,"x2":0.5,"y2":1.0},
+                  {"label":"bad","x1":0.0,"y1":0.0,"x2":1.5,"y2":1.0}]}
+                """.formatted(img.shortId()), taskSeeing(store, img));
+
+        assertFalse(out.isSuccess());
+        assertTrue(out.content().startsWith("Region 2: "), out.content());
+        assertTrue(out.media().isEmpty());
+    }
+
+    @Test
+    void moreRegionsThanTheCap_orNone_areRefused() throws Exception {
+        MediaStore store = MediaStore.inMemory();
+        MediaRef img = store.put("scan.png", "image/png", pngOf(800, 600));
+        String one = "{\"x1\":0.0,\"y1\":0.0,\"x2\":0.5,\"y2\":1.0}";
+
+        for (String regions : List.of("[]", "[" + String.join(",", one, one, one, one) + "]", "\"all\"")) {
+            ToolResult out = tool.execute("""
+                    {"media_id":"%s","regions":%s}""".formatted(img.shortId(), regions), taskSeeing(store, img));
+            assertFalse(out.isSuccess(), regions);
+            assertTrue(out.content().contains("1 to 3 regions"), out.content());
+        }
+    }
+
+    @Test
+    void theSchemaOffersRegions_andIsValidJson() throws Exception {
+        com.fasterxml.jackson.databind.JsonNode schema =
+                new com.fasterxml.jackson.databind.ObjectMapper().readTree(tool.argumentSchema());
+        assertEquals(ZoomRegionTool.MAX_REGIONS, schema.at("/properties/regions/maxItems").asInt());
+        assertTrue(schema.at("/properties/x1").isMissingNode(), "one form only is offered to the model");
+    }
+
     // ── Limits are refused, not applied ────────────────────────────────────────────────────────────────
 
     @Test
