@@ -11,6 +11,7 @@ import io.ara.core.agent.RunCheckpoint;
 import io.ara.core.llm.LlmCallContext;
 import io.ara.core.llm.LlmClient;
 import io.ara.core.llm.LlmCompletion;
+import io.ara.core.llm.LlmExecutionHints;
 import io.ara.core.llm.LlmMessage;
 import io.ara.core.memory.MemoryManager;
 import io.ara.core.tool.AraTool;
@@ -110,11 +111,24 @@ abstract class ReActLoop {
         // the task, so precompute the two variants once instead of copying every field
         // per loop turn.
         this.stepCtx       = ctx.withResolvedTools(resolvedTools);
-        this.forcedCtx     = ctx.withResolvedTools(List.of());
+        this.forcedCtx     = withFinalCallSchema(ctx.withResolvedTools(List.of()), task);
         // Same hoisting: the text catalog only varies by which tools are exposed, so
         // precompute the string once instead of re-serialising every schema per iteration.
         this.toolCatalog   = ReactExecutionSupport.toolCatalog(resolvedTools, nativeTools);
         task.resumeCheckpoint().ifPresent(this::resumeFrom);
+    }
+
+    /**
+     * The forced-final context, with the schema the task reserves for that call. Only for an
+     * agent on the native route: the others state their schema in the system prompt, and their
+     * requests must stay what they are.
+     */
+    private static LlmCallContext withFinalCallSchema(LlmCallContext forced, AgentTask task) {
+        LlmExecutionHints hints = task.hints();
+        if (hints == null || hints.finalCallOutputJsonSchema() == null || !forced.nativeJsonSchema()) {
+            return forced;
+        }
+        return forced.withOutputSchema(hints.finalCallOutputJsonSchema(), "output", false);
     }
 
     /**

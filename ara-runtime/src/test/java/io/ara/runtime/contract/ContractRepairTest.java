@@ -91,6 +91,10 @@ class ContractRepairTest {
         assertTrue(inner.tasks.get(0).hints().hasOutputSchema(), "the first call carries the schema");
         assertFalse(inner.tasks.get(1).hints().hasOutputSchema(),
                 "the repair call must be able to answer with a tool call instead of the schema");
+        assertNull(inner.tasks.get(0).hints().finalCallOutputJsonSchema());
+        assertEquals(inner.tasks.get(0).hints().outputJsonSchema(),
+                inner.tasks.get(1).hints().finalCallOutputJsonSchema(),
+                "the schema is kept for the repair's last call, the one made without tools");
     }
 
     @Test

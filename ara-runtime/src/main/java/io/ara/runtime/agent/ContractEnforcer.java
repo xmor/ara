@@ -89,16 +89,18 @@ final class ContractEnforcer {
                 lastFallback = processedOutput.fallback();
                 lastFallbackAt = processedOutput.rejectedAt();
             }
-            // The repair turn drops the native output schema: a response_format that forces the
-            // final JSON leaves the model no way to ask for a tool, and a repair that can only
-            // re-emit the rejected shape re-emits it verbatim. The schema still governs the
-            // repaired answer through the system prompt (OutputFormatEnforcer runs when the
-            // schema is not native) and the output chain, which re-validates the retry.
+            // The repair turn takes the native output schema off its calls: a response_format
+            // that forces the final JSON leaves the model no way to ask for a tool, and a repair
+            // that can only re-emit the rejected shape re-emits it verbatim. The schema is kept
+            // for the loop's last call, which is made without tools: unconstrained there, a model
+            // answers in prose or tries one more tool call, which the server drops and returns
+            // as an empty completion. An answer given before the last call is still governed by
+            // the output chain, which re-validates the retry.
             AgentTask repairTask = transformedTask
                     .withInput(repairInput(transformedTask.input(), response.content(),
                             processedOutput.rejectionReason()))
                     .withHints(transformedTask.hints() == null ? null
-                            : transformedTask.hints().withOutputSchema(null, null, false));
+                            : transformedTask.hints().withOutputSchemaOnFinalCallOnly());
             AgentResponse retry = inner.execute(repairTask);
             total = accumulate(total, retry, start);
             if (!retry.isSuccess()) return total;
