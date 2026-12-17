@@ -363,12 +363,27 @@ class ZoomRegionToolTest {
         MediaRef img = store.put("scan.png", "image/png", pngOf(800, 600));
         String one = "{\"x1\":0.0,\"y1\":0.0,\"x2\":0.5,\"y2\":1.0}";
 
-        for (String regions : List.of("[]", "[" + String.join(",", one, one, one, one) + "]", "\"all\"")) {
+        String oneTooMany = "[" + String.join(",", java.util.Collections.nCopies(ZoomRegionTool.MAX_REGIONS + 1, one)) + "]";
+        for (String regions : List.of("[]", oneTooMany, "\"all\"")) {
             ToolResult out = tool.execute("""
                     {"media_id":"%s","regions":%s}""".formatted(img.shortId(), regions), taskSeeing(store, img));
             assertFalse(out.isSuccess(), regions);
-            assertTrue(out.content().contains("1 to 3 regions"), out.content());
+            assertTrue(out.content().contains("1 to 6 regions"), out.content());
         }
+    }
+
+    @Test
+    void twoFieldsAndTheThreeRowsOfAnMrz_fitInOneCall() throws Exception {
+        MediaStore store = MediaStore.inMemory();
+        MediaRef img = store.put("scan.png", "image/png", pngOf(800, 600));
+        String one = "{\"x1\":0.0,\"y1\":0.0,\"x2\":0.5,\"y2\":1.0}";
+
+        ToolResult out = tool.execute("""
+                {"media_id":"%s","regions":[%s]}""".formatted(img.shortId(), String.join(",", one, one, one, one, one)),
+                taskSeeing(store, img));
+
+        assertTrue(out.isSuccess(), out.content());
+        assertEquals(5, out.media().size());
     }
 
     @Test

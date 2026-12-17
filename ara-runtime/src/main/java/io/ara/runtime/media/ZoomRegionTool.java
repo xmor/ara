@@ -63,7 +63,9 @@ import javax.imageio.ImageIO;
  * model, which pays for the whole conversation again, so re-reading two fields in two calls costs about twice
  * what re-reading them in one does. The label exists for the way back: with several crops in one result the
  * model has to know which image is which field, so each crop carries its number and label in its note and its
- * label in its name. The cap is small because the more crops come back together, the easier they are to mix up.
+ * label in its name. The cap is there because the more crops come back together, the easier they are to mix up.
+ * It is not lower because a single re-read can need them all: two or three doubtful fields plus the rows of an
+ * MRZ, each in its own crop, and a call refused for one region too many is a turn lost.
  * A call with the coordinates at the top level, the form the tool had before, is read as one unlabelled region.
  *
  * <h2>A margin around what was asked</h2>
@@ -102,7 +104,7 @@ public final class ZoomRegionTool implements AraTool {
     /** How much of its own width, and height, a region is extended by on each side. */
     static final double MARGIN = 0.06;
     /** The most regions one call may ask for. */
-    public static final int MAX_REGIONS = 3;
+    public static final int MAX_REGIONS = 6;
     /** A label is a field name, not a sentence: it goes into the crop's file name and its note. */
     private static final int MAX_LABEL_CHARS = 40;
     /** How long the render of one page may take — the same per-document budget as {@link PdfPages#DEFAULT_TIMEOUT}. */
