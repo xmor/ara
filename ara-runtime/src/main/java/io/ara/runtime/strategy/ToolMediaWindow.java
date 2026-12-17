@@ -1,12 +1,14 @@
 package io.ara.runtime.strategy;
 
 import io.ara.core.llm.LlmMessage;
+import io.ara.runtime.media.ZoomRegionTool;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Which tool-returned media a model call carries: only those of the last block of tool results.
+ * Which tool-returned media a model call carries: those of the last block of tool results, plus
+ * the most recent crops of {@code zoom_region}.
  *
  * <h2>Why a window, and why here</h2>
  * <p>An image costs tokens on every call that includes it, and a ReAct run makes a call per
@@ -32,11 +34,24 @@ import java.util.List;
  * with) is a user message to this function and is therefore not windowed; native tool calling, the
  * path media in tool results is designed for, is.
  *
+ * <h2>The exception: zoom crops</h2>
+ * <p>"The model has by then said what it saw" does not hold for zooming. A model re-reading a
+ * document asks for crops in order to compare and combine them, and usually answers with tool
+ * calls and no text until the end, so nothing it read is written down. With the last-block rule
+ * each new crop takes the previous one away: the model zooms field A, then field B, finds A gone,
+ * zooms A again, finds B gone, and alternates until it runs out of iterations. So the media of
+ * earlier {@code zoom_region} results stay as long as the crops carried, counted from the newest,
+ * are at most {@link #MAX_ZOOM_CROPS}. A result is kept or stripped whole, and once one does not
+ * fit every older one goes too, so what the model sees is always an unbroken tail of its zooms.
+ *
  * <p><b>Thread-safety:</b> stateless; never mutates its input.
  */
 final class ToolMediaWindow {
 
     private static final String TOOL_ROLE = "tool";
+
+    /** How many zoom crops a call may carry from before the last block: two full calls of three regions. */
+    static final int MAX_ZOOM_CROPS = 6;
 
     private ToolMediaWindow() {}
 
@@ -60,10 +75,23 @@ final class ToolMediaWindow {
         while (blockStart > 0 && TOOL_ROLE.equals(messages.get(blockStart - 1).role())) {
             blockStart--;
         }
+        int zoomCrops = 0;
+        for (int i = blockStart; i <= last; i++) {
+            if (isZoomResult(messages.get(i))) {
+                zoomCrops += messages.get(i).media().size();
+            }
+        }
         List<LlmMessage> windowed = null;
-        for (int i = 0; i < blockStart; i++) {
+        // Newest first: the zoom budget is spent on the most recent crops.
+        for (int i = blockStart - 1; i >= 0; i--) {
             LlmMessage m = messages.get(i);
             if (TOOL_ROLE.equals(m.role()) && m.hasMedia()) {
+                if (isZoomResult(m)) {
+                    zoomCrops += m.media().size();
+                    if (zoomCrops <= MAX_ZOOM_CROPS) {
+                        continue;
+                    }
+                }
                 if (windowed == null) {
                     windowed = new ArrayList<>(messages);
                 }
@@ -71,5 +99,9 @@ final class ToolMediaWindow {
             }
         }
         return windowed != null ? windowed : messages;
+    }
+
+    private static boolean isZoomResult(LlmMessage m) {
+        return ZoomRegionTool.TOOL_ID.equals(m.toolName()) && m.hasMedia();
     }
 }

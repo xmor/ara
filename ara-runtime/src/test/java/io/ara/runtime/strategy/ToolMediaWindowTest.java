@@ -84,6 +84,71 @@ class ToolMediaWindowTest {
         assertEquals(List.of(FIRST), in.get(0).media());
     }
 
+    private static LlmMessage zoom(String id, int crops) {
+        List<MediaRef> media = new java.util.ArrayList<>();
+        for (int i = 0; i < crops; i++) {
+            media.add(new MediaRef(id + "-crop-" + i + "-0000", "image/png", id + i + ".png", 1L, null));
+        }
+        return LlmMessage.tool(id, "zoom_region", "Zoom " + id, media);
+    }
+
+    @Test
+    void aZoomOfAnotherFieldDoesNotTakeAwayTheFieldsAlreadyZoomed() {
+        List<LlmMessage> in = List.of(
+                LlmMessage.user("go"),
+                LlmMessage.assistantToolCall("c1", "zoom_region", "{}"), zoom("c1", 2),
+                LlmMessage.assistantToolCall("c2", "zoom_region", "{}"), zoom("c2", 1));
+
+        List<LlmMessage> out = ToolMediaWindow.apply(in);
+
+        assertSame(in, out);
+        assertEquals(2, out.get(2).media().size());
+        assertEquals(1, out.get(4).media().size());
+    }
+
+    @Test
+    void zoomCropsBeyondTheCapGoOldestFirst() {
+        List<LlmMessage> out = ToolMediaWindow.apply(List.of(
+                zoom("c1", 1), LlmMessage.assistant("."), zoom("c2", 3), LlmMessage.assistant("."),
+                zoom("c3", 2), LlmMessage.assistant("."), zoom("c4", 1)));
+
+        assertFalse(out.get(0).hasMedia(), "the seventh crop counting back");
+        assertEquals(3, out.get(2).media().size());
+        assertEquals(2, out.get(4).media().size());
+        assertEquals(1, out.get(6).media().size());
+    }
+
+    @Test
+    void onceAZoomResultDoesNotFitEveryOlderOneGoesToo() {
+        List<LlmMessage> out = ToolMediaWindow.apply(List.of(
+                zoom("c1", 1), LlmMessage.assistant("."), zoom("c2", 3), LlmMessage.assistant("."),
+                zoom("c3", 3), LlmMessage.assistant("."), zoom("c4", 2)));
+
+        assertFalse(out.get(0).hasMedia(), "no holes: it would fit alone, but c2 did not");
+        assertFalse(out.get(2).hasMedia());
+        assertTrue(out.get(4).hasMedia());
+    }
+
+    @Test
+    void theLastBlockIsKeptWholeEvenOverTheCap() {
+        List<LlmMessage> out = ToolMediaWindow.apply(List.of(
+                zoom("c1", 1), LlmMessage.assistant("."), zoom("c2", 3), zoom("c3", 3), zoom("c4", 3)));
+
+        assertFalse(out.get(0).hasMedia());
+        assertTrue(out.get(2).hasMedia() && out.get(3).hasMedia() && out.get(4).hasMedia());
+    }
+
+    @Test
+    void otherToolsKeepTheLastBlockRule_evenBetweenZooms() {
+        List<LlmMessage> out = ToolMediaWindow.apply(List.of(
+                zoom("c1", 1), LlmMessage.assistant("."), tool("c2", FIRST), LlmMessage.assistant("."),
+                zoom("c3", 1)));
+
+        assertTrue(out.get(0).hasMedia());
+        assertFalse(out.get(2).hasMedia());
+        assertTrue(out.get(4).hasMedia());
+    }
+
     private static void block(SlidingWindowMemoryManager memory, String id, MediaRef media) {
         memory.appendToWorkingMemory(MemoryEntry.of("assistant_tool_call", "{}", new ToolCallMetadata(id, "crop")));
         memory.appendToWorkingMemory(MemoryEntry.of("tool", "result " + id, new ToolCallMetadata(id, "crop"), List.of(media)));
