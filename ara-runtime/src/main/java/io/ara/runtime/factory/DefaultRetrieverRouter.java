@@ -20,7 +20,8 @@ public final class DefaultRetrieverRouter implements RetrieverRouter {
     private final String                 defaultId;
 
     public DefaultRetrieverRouter(Map<String, Retriever> registry, String defaultId) {
-        this.registry  = Map.copyOf(Objects.requireNonNull(registry, "registry must not be null"));
+        // The map is kept, not copied: a retriever registered with the runtime after it started is found by the next run.
+        this.registry  = Objects.requireNonNull(registry, "registry must not be null");
         this.defaultId = Objects.requireNonNull(defaultId, "defaultId must not be null");
     }
 

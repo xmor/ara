@@ -159,4 +159,40 @@ class AraRuntimeMultiRetrieverTest {
                         .retrieverId("kb-a")
                         .build());
     }
+
+    @Test
+    void aRetrieverRegisteredAfterTheRuntimeStarted_isFoundByAnAgentThatNamesIt() {
+        CapturingLlmClient llm = new CapturingLlmClient();
+        AraRuntime runtime = AraRuntime.builder().llmClient(llm).retriever("kb-a", fixed("A")).build();
+
+        runtime.registerRetriever("kb-late", fixed("LATE"));
+
+        AraAgent agent = runtime.createAgent(AgentConfig.defaults()
+                .agentId(AgentId.of("agent-late")).agentType("t").primaryLlm(LlmProfile.of("default"))
+                .plannerStrategy("rag+react").retrieverId("kb-late").build());
+        assertTrue(agent.execute(AgentTask.of("question")).isSuccess());
+        assertTrue(llm.lastMessages.get().get(0).content().contains("content-from-LATE"));
+        assertTrue(runtime.retrievers().containsKey("kb-late"));
+    }
+
+    @Test
+    void aRemovedRetriever_isGone_andTheMapTheRuntimeShowsCannotBeChangedFromOutside() {
+        AraRuntime runtime = AraRuntime.builder().llmClient(new CapturingLlmClient())
+                .retriever("kb-a", fixed("A")).retriever("kb-b", fixed("B")).build();
+
+        assertTrue(runtime.removeRetriever("kb-b"));
+        assertFalse(runtime.removeRetriever("kb-b"));
+        assertFalse(runtime.retrievers().containsKey("kb-b"));
+        assertThrows(UnsupportedOperationException.class, () -> runtime.retrievers().put("x", fixed("X")));
+    }
+
+    @Test
+    void registeringATakenId_orOnARuntimeBuiltWithNoRetriever_isRefusedWithAReason() {
+        AraRuntime with = AraRuntime.builder().llmClient(new CapturingLlmClient()).retriever("kb-a", fixed("A")).build();
+        assertThrows(IllegalStateException.class, () -> with.registerRetriever("kb-a", fixed("again")));
+
+        AraRuntime without = AraRuntime.builder().llmClient(new CapturingLlmClient()).build();
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> without.registerRetriever("kb", fixed("X")));
+        assertTrue(e.getMessage().contains("no retriever"), e.getMessage());
+    }
 }

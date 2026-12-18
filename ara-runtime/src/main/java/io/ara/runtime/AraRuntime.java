@@ -845,7 +845,31 @@ public final class AraRuntime implements AutoCloseable {
      * @return an immutable map from registration id to retriever; never {@code null},
      *         empty if none were registered
      */
-    public Map<String, Retriever> retrievers() { return retrievers; }
+    public Map<String, Retriever> retrievers() { return java.util.Collections.unmodifiableMap(retrievers); }
+
+    /**
+     * Registers a named {@link Retriever} while the runtime runs, so an agent can name it as its {@code retrieverId}. The
+     * retrieval strategies were wired when the runtime was built, and only if it was built with at least one retriever: on a
+     * runtime built with none, this is refused, since the id would exist and no agent could use it.
+     *
+     * @throws IllegalStateException if the id is taken, or the runtime was built with no retriever
+     */
+    public void registerRetriever(String id, Retriever retriever) {
+        Objects.requireNonNull(id, "id must not be null");
+        Objects.requireNonNull(retriever, "retriever must not be null");
+        if (retrievers.isEmpty()) {
+            throw new IllegalStateException("this runtime was built with no retriever, so its retrieval strategies are not wired: "
+                    + "register at least one when building it");
+        }
+        if (retrievers.putIfAbsent(id, retriever) != null) {
+            throw new IllegalStateException("a retriever named '" + id + "' is already registered");
+        }
+    }
+
+    /** Removes a retriever registered under {@code id}; the agents that name it fail their next retrieval, so the caller checks first. */
+    public boolean removeRetriever(String id) {
+        return retrievers.remove(id) != null;
+    }
 
     /**
      * The output processors registered by name ({@link Builder#outputProcessor}), the built-in ones
@@ -1099,7 +1123,8 @@ public final class AraRuntime implements AutoCloseable {
         String defaultClientId = "default";
         /** Whether {@link #defaultLlmClient} was called: then the default is fixed, even on a runtime born empty. */
         boolean defaultClientExplicit;
-        final java.util.Map<String, Retriever> namedRetrievers = new java.util.LinkedHashMap<>();
+        /** Concurrent because the runtime keeps this very map: collections can be registered and removed while it runs. */
+        final java.util.Map<String, Retriever> namedRetrievers = new java.util.concurrent.ConcurrentHashMap<>();
         String defaultRetrieverId;
         RetrieverRouter retrieverRouter;
         Function<AgentConfig, MemoryManager> memoryManagerFactory;

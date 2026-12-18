@@ -106,7 +106,7 @@ final class RuntimeAssembler {
         AraRuntime runtime = new AraRuntime(cfg, agentFactory, registry, lifecycle, b.agentProvider, scheduler, ctxStore,
                 b.approvalGate, b.temporaryScopeRegistry, b.abacPolicyEngine,
                 instrumentedClients, discoveryRegistry(perAgentRegistries),
-                Map.copyOf(b.namedRetrievers), Map.copyOf(b.namedOutputProcessors), dispatcher, events);
+                b.namedRetrievers, Map.copyOf(b.namedOutputProcessors), dispatcher, events);
         runtime.wrapRegisteredLlmClientsWith(client -> new InstrumentedLlmClient(client, b.telemetry));
         if (b.namedClients.isEmpty() && !b.defaultClientExplicit) {
             runtime.adoptFirstRegisteredAsDefaultWith(id -> {
