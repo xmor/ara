@@ -113,4 +113,35 @@ class ConversationHistoryTest {
         assertThrows(UnsupportedOperationException.class,
                 () -> snapshot.add(new ConversationTurn("x", "y")));
     }
+
+    @Test
+    void truncate_keepsTheFirstTurns_inMemoryAndInTheStore() {
+        SessionStore store = SessionStore.inMemory();
+        SessionId id = SessionId.of("s1");
+        store.saveState(id, java.util.Map.of("k", "v"));
+        ConversationHistory history = new ConversationHistory(store, id);
+        history.addTurn("t1", "r1");
+        history.addTurn("t2", "r2");
+        history.addTurn("t3", "r3");
+
+        assertEquals(2, history.truncate(1));
+
+        assertEquals(List.of("t1"), history.allTurns().stream().map(ConversationTurn::userInput).toList());
+        assertEquals(List.of("t1"), store.loadTurns(id).stream().map(ConversationTurn::userInput).toList());
+        assertEquals("v", store.loadState(id).get("k"), "the session state is not lost with the turns");
+        history.addTurn("t2b", "r2b");
+        assertEquals(List.of("t1", "t2b"), store.loadTurns(id).stream().map(ConversationTurn::userInput).toList());
+    }
+
+    @Test
+    void truncate_withNothingToDrop_changesNothing() {
+        ConversationHistory history = new ConversationHistory(SessionStore.inMemory(), SessionId.of("s1"));
+        history.addTurn("t1", "r1");
+
+        assertEquals(0, history.truncate(1));
+        assertEquals(0, history.truncate(5));
+        assertEquals(1, history.size());
+        assertEquals(1, history.truncate(0));
+        assertEquals(0, history.size());
+    }
 }

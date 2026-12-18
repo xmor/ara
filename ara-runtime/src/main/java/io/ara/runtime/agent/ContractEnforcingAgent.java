@@ -65,6 +65,11 @@ public final class ContractEnforcingAgent implements AraAgent, SessionHistoryAwa
                 : List.of();
     }
 
+    @Override
+    public int truncateHistory(SessionId sessionId, int keepTurns) {
+        return inner instanceof SessionHistoryAware h ? h.truncateHistory(sessionId, keepTurns) : 0;
+    }
+
     /** Delegates to the wrapped agent; empty if it does not expose session state. */
     @Override
     public Map<String, Object> sessionState(SessionId sessionId) {

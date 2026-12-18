@@ -84,4 +84,30 @@ class AraRuntimeConversationHistoryTest {
             runtime.stop();
         }
     }
+
+    @Test
+    void truncateConversation_dropsLaterTurns_throughTheContractDecorator() {
+        AgentId id = AgentId.of("truncating-agent");
+        AraRuntime runtime = AraRuntime.builder()
+                .llmClient(id.value(), ScriptedLlmClient.script()
+                        .thenFinalAnswer("one").thenFinalAnswer("two").thenFinalAnswer("three").build())
+                .build();
+        try {
+            AgentContract contract = AgentContract.builder()
+                    .addInputProcessor(input -> ProcessingResult.pass(input))
+                    .build();
+            AraAgent agent = runtime.createAgent(configFor(id), contract);
+            SessionId session = SessionId.of("s1");
+            for (String text : List.of("a", "b", "c")) {
+                assertTrue(agent.execute(AgentTask.of(text).withSessionId(session)).isSuccess());
+            }
+
+            assertEquals(2, runtime.truncateConversation(id, session, 1));
+
+            assertEquals(List.of("a"), runtime.conversationHistory(id, session).stream().map(ConversationTurn::userInput).toList());
+            assertEquals(0, runtime.truncateConversation(id, SessionId.of("unknown"), 0), "an unknown session is not created");
+        } finally {
+            runtime.stop();
+        }
+    }
 }

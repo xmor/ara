@@ -937,6 +937,13 @@ public final class AgentInstance implements AraAgent, SessionHistoryAware, RunSt
                 .orElseGet(List::of);
     }
 
+    @Override
+    public int truncateHistory(SessionId sessionId, int keepTurns) {
+        return sessionManager.find(sessionId)
+                .map(s -> s.conversationHistory().truncate(keepTurns))
+                .orElse(0);
+    }
+
     /**
      * Returns a snapshot of {@code sessionId}'s shared {@link RunState} — empty if no
      * session with that id currently exists. Read-only, same contract as {@link

@@ -112,6 +112,35 @@ public final class ConversationHistory {
         return turns.size();
     }
 
+    /**
+     * Keeps the first {@code keepTurns} turns and drops the rest, in memory and in the store: the way back to an earlier
+     * point of a conversation, so that a message can be asked again as if the later ones had not happened. Does nothing
+     * when there are not more turns than that. The store has no "cut", so the turns that stay are written again under
+     * the session, next to the state it already held.
+     *
+     * @return how many turns were dropped
+     */
+    public int truncate(int keepTurns) {
+        int keep = Math.max(0, keepTurns);
+        writeLock.lock();
+        try {
+            int dropped = turns.size() - keep;
+            if (dropped <= 0) return 0;
+            List<ConversationTurn> kept = List.copyOf(turns.subList(0, keep));
+            if (store != SessionStore.noop()) {
+                var state = store.loadState(sessionId);
+                store.delete(sessionId);
+                if (!state.isEmpty()) store.saveState(sessionId, state);
+                kept.forEach(turn -> store.appendTurn(sessionId, turn));
+            }
+            turns.clear();
+            turns.addAll(kept);
+            return dropped;
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
     /** Resets the in-memory history (e.g. on explicit session invalidation). */
     public void clear() {
         writeLock.lock();

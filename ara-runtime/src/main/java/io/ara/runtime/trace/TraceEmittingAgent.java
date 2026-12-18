@@ -144,6 +144,11 @@ public final class TraceEmittingAgent implements AraAgent, SessionHistoryAware, 
     }
 
     @Override
+    public int truncateHistory(SessionId sessionId, int keepTurns) {
+        return delegate instanceof SessionHistoryAware h ? h.truncateHistory(sessionId, keepTurns) : 0;
+    }
+
+    @Override
     public Map<String, Object> sessionState(SessionId sessionId) {
         return delegate instanceof RunStateAware r ? r.sessionState(sessionId) : Map.of();
     }

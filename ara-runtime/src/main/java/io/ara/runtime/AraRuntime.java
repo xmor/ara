@@ -670,6 +670,18 @@ public final class AraRuntime implements AutoCloseable {
     }
 
     /**
+     * Drops the turns of the session after the first {@code keepTurns}, so the conversation goes on from an earlier
+     * point (a message asked again, edited). Returns how many turns were dropped; {@code 0} if there was nothing to
+     * drop or the agent does not keep a history. Never creates a session.
+     */
+    public int truncateConversation(AgentId agentId, SessionId sessionId, int keepTurns) {
+        return registry.findById(agentId)
+                .filter(a -> a instanceof SessionHistoryAware)
+                .map(a -> ((SessionHistoryAware) a).truncateHistory(sessionId, keepTurns))
+                .orElse(0);
+    }
+
+    /**
      * Cancels the in-flight task on a single {@code sessionId} of {@code agentId}, without
      * terminating the agent or affecting other sessions (ADR-016) — a no-op if the agent
      * isn't registered or doesn't manage sessions ({@link SessionScoped}).

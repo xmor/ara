@@ -26,4 +26,13 @@ public interface SessionHistoryAware {
      * side effect.
      */
     List<ConversationTurn> conversationHistory(SessionId sessionId);
+
+    /**
+     * Drops the turns of {@code sessionId} after the first {@code keepTurns}, so the conversation can go on from an
+     * earlier point. Returns how many turns were dropped; {@code 0} when the session is unknown, has no more turns than
+     * that, or this agent cannot do it (the default). Like {@link #conversationHistory}, never creates a session.
+     */
+    default int truncateHistory(SessionId sessionId, int keepTurns) {
+        return 0;
+    }
 }
