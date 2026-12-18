@@ -91,6 +91,14 @@ public record RunContext(
     public static final String EXECUTION_CONTEXT_KEY = "io.ara.auth.executionContext";
 
     /**
+     * {@link #opaque()} key under which a tool finds the folder the agent running it works in
+     * ({@link AgentConfig#workingFolder()}), as a {@code String}. Absent when the agent has none: the tool then uses
+     * the root it was built with. Set on every task of an agent, so a task delegated from another agent never carries
+     * the caller's folder. Read it with {@link #workingFolder()}.
+     */
+    public static final String WORKING_FOLDER_KEY = "io.ara.run.workingFolder";
+
+    /**
      * {@link #opaque()} key under which a tool finds the {@link io.ara.core.media.MediaAccess} of the
      * session that runs it: the media that session has already seen, which the tool may read, and a
      * place to store what it produces. Absent when the runtime has no {@code MediaStore}. Read it with
@@ -165,6 +173,12 @@ public record RunContext(
     /** Returns the prompt variable stored under {@code key}, or {@code fallback} if absent. */
     public String promptVar(String key, String fallback) {
         return promptVars.getOrDefault(key, fallback);
+    }
+
+    /** The folder the agent running this task works in, when it has one (see {@link #WORKING_FOLDER_KEY}). */
+    public Optional<String> workingFolder() {
+        String folder = opaque(WORKING_FOLDER_KEY, String.class);
+        return folder == null || folder.isBlank() ? Optional.empty() : Optional.of(folder);
     }
 
     /** The media this run's session may read and write, or empty when the runtime has no media store. */

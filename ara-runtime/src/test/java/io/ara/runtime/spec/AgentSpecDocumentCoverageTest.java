@@ -55,7 +55,7 @@ class AgentSpecDocumentCoverageTest {
                     "humanApprovalRequired", "knowledgeBaseId", "sessionBusyPolicy", "retrieverId",
                     "delegateStateAccess", "sessionTtl", "grantedScopes", "visibleToScopes",
                     "requiredScopes", "requiresApproval", "asyncDelegation", "asyncSupport",
-                    "approvalRequiredTools")),
+                    "approvalRequiredTools", "workingFolder")),
             Map.entry(MemoryConfig.class, List.of("workingMemoryTokenBudget", "workingMemoryEviction",
                     "maxConversationTurns", "maxReflections", "reflectionPrompt", "contextSummarizerAgentId",
                     "replayToolCalls")),

@@ -387,6 +387,7 @@ public final class AgentInstance implements AraAgent, SessionHistoryAware, RunSt
         AgentTask effectiveTask = withSessionState(task, session);
         effectiveTask = withUserMemory(effectiveTask);
         effectiveTask = withOwnScopes(effectiveTask, sessionConfig);
+        effectiveTask = withWorkingFolder(effectiveTask, sessionConfig);
 
         String effectiveSystemPrompt = effectiveTask.runContext().promptVar(CTX_SYSTEM_PROMPT, sessionConfig.systemPrompt());
 
@@ -481,6 +482,17 @@ public final class AgentInstance implements AraAgent, SessionHistoryAware, RunSt
      * <p>Side effect: none beyond the returned task. The set is a snapshot taken here; what the run stores
      * afterwards is added to the same instance.
      */
+    /**
+     * Puts this agent's working folder on the task, for the project tools of this run (see {@code RunContext.WORKING_FOLDER_KEY}).
+     * Set at every agent and removed when the agent has none, so a task delegated by an agent that has a folder never makes
+     * the receiving one work in it.
+     */
+    private AgentTask withWorkingFolder(AgentTask task, AgentConfig sessionConfig) {
+        RunContext context = task.runContext();
+        RunContext bound = context.withOpaque(RunContext.WORKING_FOLDER_KEY, sessionConfig.workingFolder());
+        return bound == context ? task : task.withRunContext(bound);
+    }
+
     private AgentTask withMediaAccess(AgentTask task, AgentSession session) {
         RunContext context = task.runContext();
         MediaStore store = session.wiring().mediaStore();

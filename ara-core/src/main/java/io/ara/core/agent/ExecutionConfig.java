@@ -47,7 +47,8 @@ public record ExecutionConfig(
         boolean                   requiresApproval,
         AsyncDelegation           asyncDelegation,
         AsyncSupport              asyncSupport,
-        List<String>              approvalRequiredTools
+        List<String>              approvalRequiredTools,
+        String                    workingFolder
 ) {
     /** Idle time after which an unused session is reclaimed, when none is configured. */
     public static final Duration DEFAULT_SESSION_TTL = Duration.ofMinutes(30);
@@ -68,6 +69,9 @@ public record ExecutionConfig(
                         + ": a tool must be enabled before it can require approval");
             }
         }
+        // The folder this agent's project tools work in (code_search, code_read, shell_exec …): when none is set they use the
+        // runtime's own root. A blank value is no value.
+        workingFolder = workingFolder == null || workingFolder.isBlank() ? null : workingFolder.strip();
         sessionBusyPolicy = Objects.requireNonNullElse(sessionBusyPolicy, SessionBusyPolicy.REJECT);
         delegateStateAccess = Objects.requireNonNullElse(delegateStateAccess, DelegateStateAccess.OVERLAY);
         sessionTtl       = Objects.requireNonNullElse(sessionTtl, DEFAULT_SESSION_TTL);
@@ -84,6 +88,21 @@ public record ExecutionConfig(
                     + "') is not a RAG-augmented strategy (expected a name starting with 'rag+', "
                     + "e.g. 'rag+react'). Either clear retrieverId or select a rag+... strategy.");
         }
+    }
+
+    /** Backward-compatible constructor — {@code workingFolder} defaults to {@code null} (the project tools use the runtime's root). */
+    public ExecutionConfig(
+            String plannerStrategy, StrategyConfig strategyConfig, List<String> enabledTools,
+            List<String> mcpServerIds, int maxIterations, Duration executionTimeout,
+            int maxTokensPerStep, boolean humanApprovalRequired, String knowledgeBaseId,
+            SessionBusyPolicy sessionBusyPolicy, String retrieverId, DelegateStateAccess delegateStateAccess,
+            Duration sessionTtl, List<String> grantedScopes, List<String> visibleToScopes, List<String> requiredScopes,
+            boolean requiresApproval, AsyncDelegation asyncDelegation, AsyncSupport asyncSupport,
+            List<String> approvalRequiredTools) {
+        this(plannerStrategy, strategyConfig, enabledTools, mcpServerIds, maxIterations, executionTimeout,
+                maxTokensPerStep, humanApprovalRequired, knowledgeBaseId, sessionBusyPolicy, retrieverId,
+                delegateStateAccess, sessionTtl, grantedScopes, visibleToScopes, requiredScopes, requiresApproval,
+                asyncDelegation, asyncSupport, approvalRequiredTools, null);
     }
 
     /** Backward-compatible constructor — {@code sessionBusyPolicy} defaults to {@link SessionBusyPolicy#REJECT}. */

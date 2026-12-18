@@ -97,6 +97,8 @@ public record AgentConfig(
     public DelegateStateAccess       delegateStateAccess()   { return execution.delegateStateAccess(); }
     public Duration                  sessionTtl()            { return execution.sessionTtl(); }
     public List<String>              grantedScopes()         { return execution.grantedScopes(); }
+    /** The folder this agent's project tools work in, or {@code null} for the runtime's own root. */
+    public String                    workingFolder()         { return execution.workingFolder(); }
     public List<String>              visibleToScopes()       { return execution.visibleToScopes(); }
     public List<String>              requiredScopes()        { return execution.requiredScopes(); }
     public boolean                   requiresApproval()      { return execution.requiresApproval(); }
@@ -189,6 +191,7 @@ public record AgentConfig(
                 .asyncDelegation(execution.asyncDelegation())
                 .asyncSupport(execution.asyncSupport())
                 .approvalRequiredTools(approvalRequiredTools())
+                .workingFolder(execution.workingFolder())
                 .workingMemoryTokenBudget(memory.workingMemoryTokenBudget())
                 .workingMemoryEviction(memory.workingMemoryEviction())
                 .maxConversationTurns(memory.maxConversationTurns())
@@ -243,6 +246,7 @@ public record AgentConfig(
         private AsyncDelegation           asyncDelegation       = null;
         private AsyncSupport              asyncSupport          = null;
         private List<String>              approvalRequiredTools = List.of();
+        private String                    workingFolder         = null;
 
         // memory
         private int    workingMemoryTokenBudget = 0;
@@ -354,6 +358,8 @@ public record AgentConfig(
          * the agent fails. Default: none.
          */
         public Builder approvalRequiredTools(List<String> v)           { approvalRequiredTools = v; return this; }
+        /** The folder the agent's project tools work in; unset, they use the runtime's root. */
+        public Builder workingFolder(String v)                         { workingFolder = v; return this; }
 
         // --- memory ---
         public Builder workingMemoryTokenBudget(int v)    { workingMemoryTokenBudget = v; return this; }
@@ -380,7 +386,7 @@ public record AgentConfig(
                     humanApprovalRequired, knowledgeBaseId, sessionBusyPolicy, retrieverId,
                     delegateStateAccess, sessionTtl,
                     grantedScopes, visibleToScopes, requiredScopes, requiresApproval,
-                    asyncDelegation, asyncSupport, approvalRequiredTools);
+                    asyncDelegation, asyncSupport, approvalRequiredTools, workingFolder);
 
             MemoryConfig mem = new MemoryConfig(
                     workingMemoryTokenBudget, workingMemoryEviction,

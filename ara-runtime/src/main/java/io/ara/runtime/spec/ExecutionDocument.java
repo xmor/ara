@@ -60,6 +60,7 @@ final class ExecutionDocument {
         set(builder::requiresApproval, execution.bool("requiresApproval"));
         set(builder::asyncSupport, execution.enumValue("asyncSupport", AsyncSupport.class));
         set(builder::approvalRequiredTools, execution.stringList("approvalRequiredTools"));
+        set(builder::workingFolder, execution.string("workingFolder"));
         decodeAsyncDelegation(execution, builder);
         execution.finish();
     }
@@ -119,6 +120,8 @@ final class ExecutionDocument {
         out.set("visibleToScopes", stringArray(execution.visibleToScopes()));
         out.set("requiredScopes", stringArray(execution.requiredScopes()));
         out.put("requiresApproval", execution.requiresApproval());
+        // Written only when set, so an agent that never named a folder encodes exactly as it did before.
+        put(out, "workingFolder", execution.workingFolder());
         // Written only when set, so an agent that never used background delegation encodes
         // exactly as it did before the feature existed.
         if (execution.asyncSupport() != null) {

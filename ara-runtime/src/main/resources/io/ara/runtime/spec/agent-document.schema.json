@@ -64,6 +64,11 @@
         "visibleToScopes": { "$ref": "#/$defs/stringList" },
         "requiredScopes": { "$ref": "#/$defs/stringList" },
         "requiresApproval": { "type": "boolean" },
+        "workingFolder": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The folder the agent's project tools (code_search, code_read, code_write, shell_exec ...) work in. Absent means the runtime's own project root."
+        },
         "approvalRequiredTools": {
           "type": "array",
           "items": { "type": "string" },

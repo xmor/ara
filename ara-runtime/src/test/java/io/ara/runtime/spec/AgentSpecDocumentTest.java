@@ -70,6 +70,7 @@ class AgentSpecDocumentTest {
                 .requiredScopes(List.of("tenant")).requiresApproval(true)
                 .asyncDelegation(new AsyncDelegation(2, 500)).asyncSupport(AsyncSupport.REQUIRED)
                 .approvalRequiredTools(List.of("calc"))
+                .workingFolder("/work/project")
                 .workingMemoryTokenBudget(1000).workingMemoryEviction("drop_oldest")
                 .maxConversationTurns(5).maxReflections(4).reflectionPrompt("Reflect.")
                 .contextSummarizerAgentId("summariser").replayToolCalls(true)
@@ -617,5 +618,19 @@ class AgentSpecDocumentTest {
         assertTrue(encoded.toString().contains("approvalRequiredTools"));
         // Absent rather than empty, so an agent that never used the field encodes as before.
         assertFalse(AgentSpecDocument.encode(AgentSpec.root(without)).toString().contains("approvalRequiredTools"));
+    }
+
+    @Test
+    void workingFolder_roundTrips_andIsWrittenOnlyWhenSet() {
+        AgentConfig withFolder = AgentConfig.defaults().agentType("coder").workingFolder("/work/project-a").build();
+        AgentConfig without = AgentConfig.defaults().agentType("coder").build();
+
+        JsonNode encoded = AgentSpecDocument.encode(AgentSpec.root(withFolder));
+
+        assertEquals("/work/project-a", AgentSpecDocument.decode(encoded).config().workingFolder());
+        assertEquals("/work/project-a", encoded.get("execution").get("workingFolder").asText());
+        assertFalse(AgentSpecDocument.encode(AgentSpec.root(without)).toString().contains("workingFolder"));
+        assertNull(AgentConfig.defaults().agentType("coder").workingFolder("   ").build().workingFolder(),
+                "a blank folder is no folder");
     }
 }
