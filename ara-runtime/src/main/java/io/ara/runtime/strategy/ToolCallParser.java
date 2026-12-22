@@ -7,6 +7,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -100,14 +102,37 @@ public final class ToolCallParser {
         }
 
         // 1 — ARA JSON / OpenAI JSON format anywhere in the text.
-        // Extract every balanced JSON object in a single left-to-right pass — scanning
-        // the text once per prefix was doing the same linear-time extraction twice.
-        List<String> candidates = new ArrayList<>();
-        int idx = output.indexOf("{");
-        while (idx >= 0 && idx < output.length()) {
-            String json = extractJson(output, idx);
-            if (json != null) candidates.add(json);
-            idx = output.indexOf("{", idx + 1);
+        // Every balanced JSON object, found in one left-to-right pass with a stack of
+        // open positions. The previous version also did a single pass to *find* the
+        // candidates — but for every "{" it found it re-scanned from that position to
+        // the end of its object, or to the end of the text when the object never closed,
+        // so brace-heavy text (a truncated code dump, an answer cut off mid-object)
+        // cost O(n) work per "{" — quadratic. The stack touches each character once and
+        // records an object when its own "{" is popped; nested objects pop inner-first,
+        // so the spans are sorted back into start-position order — the order the
+        // priority loop below relies on.
+        List<Span> spans = new ArrayList<>();
+        int[] open   = new int[8];
+        int depth    = 0;
+        boolean inString = false;
+        boolean escape   = false;
+        for (int i = 0; i < output.length(); i++) {
+            char c = output.charAt(i);
+            if (escape)                { escape = false;       continue; }
+            if (c == '\\' && inString) { escape = true;        continue; }
+            if (c == '"')              { inString = !inString; continue; }
+            if (inString)              {                       continue; }
+            if (c == '{') {
+                if (depth == open.length) open = Arrays.copyOf(open, depth * 2);
+                open[depth++] = i;
+            } else if (c == '}' && depth > 0) {
+                spans.add(new Span(open[--depth], i + 1));
+            }
+        }
+        spans.sort(Comparator.comparingInt(Span::start));
+        List<String> candidates = new ArrayList<>(spans.size());
+        for (Span span : spans) {
+            candidates.add(output.substring(span.start(), span.end()));
         }
         // Prefer a candidate carrying "tool_id" over one that only carries "name",
         // preserving the original priority order across the same candidate list.
@@ -192,6 +217,9 @@ public final class ToolCallParser {
     }
 
     // ── Private helpers ────────────────────────────────────────────────────────
+
+    /** A balanced JSON object found by the candidate pass of {@link #extractInline}: its span in the source text. */
+    private record Span(int start, int end) {}
 
     private static ToolCallRequest parseNative(String json, String toolCallId) {
         ToolCallRequest base = parseToolCallJson(json);

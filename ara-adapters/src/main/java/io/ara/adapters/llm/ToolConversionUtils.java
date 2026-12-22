@@ -75,6 +75,14 @@ public final class ToolConversionUtils {
      */
     private static final Map<String, List<ToolSpecification>> TOOL_SPEC_CACHE = new ConcurrentHashMap<>();
 
+    /**
+     * Encoded media, per content digest — see {@link MediaEncodingCache} for why an encoding can
+     * be cached at all. The 64 MB budget is the same order as the rendered-page budget
+     * {@code PdfAsImagesLlmClient} keeps per client: the media path holds one bounded cache per
+     * heavy artifact it produces, and this is the adapter's heavy artifact.
+     */
+    private static final MediaEncodingCache MEDIA_ENCODINGS = new MediaEncodingCache(64L * 1024 * 1024);
+
     private ToolConversionUtils() {}
 
     /**
@@ -359,7 +367,8 @@ public final class ToolConversionUtils {
     }
 
     private static String base64(MediaRef ref, MediaResolver resolver) {
-        return Base64.getEncoder().encodeToString(resolver.bytesOf(ref));
+        return MEDIA_ENCODINGS.getOrCompute("b64:" + ref.mediaId(),
+                () -> Base64.getEncoder().encodeToString(resolver.bytesOf(ref)));
     }
 
     private static String decodeText(MediaRef ref, MediaResolver resolver) {
@@ -372,7 +381,8 @@ public final class ToolConversionUtils {
                     "Text media '" + ref.name() + "' is URI-backed (" + ref.uri() + "); no provider "
                             + "accepts a text file by URI, so its bytes must be in the MediaStore");
         }
-        return new String(resolver.bytesOf(ref), StandardCharsets.UTF_8);
+        return MEDIA_ENCODINGS.getOrCompute("text:" + ref.mediaId(),
+                () -> new String(resolver.bytesOf(ref), StandardCharsets.UTF_8));
     }
 
     /**

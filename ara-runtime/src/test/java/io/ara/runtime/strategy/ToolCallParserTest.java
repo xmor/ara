@@ -3,6 +3,7 @@ package io.ara.runtime.strategy;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ToolCallParserTest {
 
@@ -38,6 +39,39 @@ class ToolCallParserTest {
         assertEquals(java.util.Optional.empty(), ToolCallParser.extractInline(transcription));
         assertEquals(java.util.Optional.empty(), ToolCallParser.extractInline(
                 "Answer: " + transcription));
+    }
+
+    /**
+     * Behaviour pin for the single-pass candidate collection: a tool call nested inside
+     * another JSON object is still found the same way the old indexOf + per-"{" re-scan
+     * found it — the outer candidate is tried first (parses to "unknown", the substring
+     * match is not a key match) and the inner one wins. This pins behaviour the rewrite
+     * must preserve, not an endorsement of the nesting itself.
+     */
+    @Test
+    void aCallNestedInsideAnotherObject_isStillFound_theSameWay() {
+        String text = "data: {\"data\":{\"name\":\"search\",\"arguments\":{\"q\":\"x\"}}} end";
+
+        ToolCallParser.ToolCallRequest parsed = ToolCallParser.extractInline(text).orElseThrow();
+        assertEquals("search", parsed.toolId());
+        assertEquals("{\"q\":\"x\"}", parsed.argumentJson());
+    }
+
+    /**
+     * The old candidate pass cost O(n) per "{" found (each re-scan ran to the end of its
+     * object, or to the end of the text when the object never closed): 200k unclosed
+     * braces meant ~4×10^10 character visits. The stack pass visits each character once;
+     * the bound below fails a quadratic regression by orders of magnitude while leaving
+     * any linear implementation plenty of headroom.
+     */
+    @Test
+    void unbalancedBraceHeavyText_staysLinear() {
+        String text = "prefix " + "{".repeat(200_000);
+
+        long start = System.nanoTime();
+        assertEquals(java.util.Optional.empty(), ToolCallParser.extractInline(text));
+        long millis = (System.nanoTime() - start) / 1_000_000;
+        assertTrue(millis < 5_000, "200k unclosed braces took " + millis + " ms — the candidate pass is no longer quadratic");
     }
 
     @Test

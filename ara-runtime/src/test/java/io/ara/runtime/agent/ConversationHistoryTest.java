@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -112,6 +113,84 @@ class ConversationHistoryTest {
         assertEquals(1, snapshot.size(), "a snapshot must not observe turns added after it was taken");
         assertThrows(UnsupportedOperationException.class,
                 () -> snapshot.add(new ConversationTurn("x", "y")));
+    }
+
+    /**
+     * The read side of the immutable-snapshot storage: a budget that covers the whole history
+     * returns it as-is (the read paid no copy), the tail that does not fit is a separate
+     * immutable list, and a later write swaps the reference so no earlier view moves.
+     */
+    @Test
+    void recentTurns_copiesNothing_whenTheHistoryFits_andSnapshotsDoNotMove() {
+        ConversationHistory history = new ConversationHistory(SessionStore.noop(), SessionId.of("s1"));
+        history.addTurn("t1", "r1");
+        history.addTurn("t2", "r2");
+        history.addTurn("t3", "r3");
+
+        assertSame(history.allTurns(), history.recentTurns(3),
+                "a budget that covers the whole history returns it as-is: the read paid no copy");
+        List<ConversationTurn> whole = history.recentTurns(10);
+        List<ConversationTurn> tail = history.recentTurns(2);
+        assertNotSame(history.allTurns(), tail);
+        assertEquals(List.of("t2", "t3"), tail.stream().map(ConversationTurn::userInput).toList());
+        assertThrows(UnsupportedOperationException.class,
+                () -> tail.add(new ConversationTurn("x", "y")));
+
+        history.addTurn("t4", "r4");
+        assertEquals(3, whole.size(), "a snapshot taken before a write is not disturbed by it");
+        assertEquals(2, tail.size());
+        assertEquals(List.of("t2", "t3", "t4"),
+                history.recentTurns(3).stream().map(ConversationTurn::userInput).toList(),
+                "and the new turn is visible to new reads");
+    }
+
+    /**
+     * A read racing {@code clear()} sees either a consistent prefix of the history-so-far or
+     * nothing — never a torn list: the snapshot is an immutable reference a writer swaps, so a
+     * half-cleared state is unrepresentable. This is the canary for the swap: a rewrite that
+     * mutated the backing list in place would let a reader observe, or throw on, a partial
+     * clear.
+     */
+    @Test
+    void readsRacingClear_neverSeeAPartialHistory() throws Exception {
+        ConversationHistory history = new ConversationHistory(SessionStore.noop(), SessionId.of("s1"));
+        int fill = 1_000;
+        int rounds = 5;
+
+        AtomicReference<Throwable> readerFailure = new AtomicReference<>();
+        AtomicBoolean done = new AtomicBoolean();
+        CountDownLatch started = new CountDownLatch(1);
+
+        Thread reader = Thread.ofVirtual().start(() -> {
+            try {
+                started.await();
+                while (!done.get()) {
+                    List<ConversationTurn> list = history.allTurns();
+                    for (int i = 0; i < list.size(); i++) {
+                        if (!("u" + i).equals(list.get(i).userInput())) {
+                            readerFailure.set(new AssertionError("torn history: position " + i
+                                    + " holds " + list.get(i).userInput()));
+                            return;
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                readerFailure.set(t);
+            }
+        });
+
+        started.countDown();
+        for (int round = 0; round < rounds; round++) {
+            for (int i = 0; i < fill; i++) {
+                history.addTurn("u" + i, "a" + i);
+            }
+            history.clear();
+        }
+        done.set(true);
+        reader.join();
+
+        assertNull(readerFailure.get(), "concurrent reads must see whole histories only: " + readerFailure.get());
+        assertEquals(0, history.size(), "the last clear won");
     }
 
     @Test

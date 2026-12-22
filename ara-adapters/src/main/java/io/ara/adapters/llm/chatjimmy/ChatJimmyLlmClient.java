@@ -13,6 +13,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
 import java.util.concurrent.SubmissionPublisher;
 import java.util.regex.Matcher;
@@ -108,6 +109,24 @@ public class ChatJimmyLlmClient implements LlmClient {
     /** The client-address headers that carry a bare IPv4 literal, unlike {@link #FORWARDED_HEADER}. */
     private static final List<String> BARE_CLIENT_IP_HEADERS =
             List.of("X-Forwarded-For", "X-Real-IP", "True-Client-IP", "X-Client-IP");
+
+    /**
+     * The system-prompt section that describes the tools, per tool set.
+     *
+     * <p>Keyed by the sorted, comma-joined tool ids of a call's {@code resolvedTools()},
+     * exactly like {@code ToolConversionUtils}'s tool-spec cache, for the same reason: tool
+     * ids are stable identifiers with a fixed schema across the runtime, so the catalogue of
+     * a set is a pure function of the set. The prompt depends on nothing else this client
+     * holds — not the model name, not the base URL — so it is shared by every instance of
+     * this client rather than kept per client.
+     *
+     * <p>Why it is worth caching at all: the section is rebuilt on every LLM call, and a
+     * ReAct run makes one call per iteration — each rebuild re-parses every tool's JSON
+     * schema ({@code readTree}) and re-serialises the whole catalogue with
+     * {@code toPrettyString} on the critical path, for text that does not change between
+     * the iterations.
+     */
+    private static final Map<String, String> TOOL_PROMPT_CACHE = new ConcurrentHashMap<>();
 
     // ── Upstream text-stream markers ─────────────────────────────────────────
 
@@ -425,6 +444,11 @@ public class ChatJimmyLlmClient implements LlmClient {
     }
 
     private String buildToolSystemPrompt(List<AraTool> tools) {
+        String cacheKey = String.join(",", tools.stream().map(AraTool::toolId).sorted().toList());
+        return TOOL_PROMPT_CACHE.computeIfAbsent(cacheKey, k -> renderToolSystemPrompt(tools));
+    }
+
+    private String renderToolSystemPrompt(List<AraTool> tools) {
         ArrayNode arr = MAPPER.createArrayNode();
         for (AraTool tool : tools) {
             ObjectNode n = MAPPER.createObjectNode();

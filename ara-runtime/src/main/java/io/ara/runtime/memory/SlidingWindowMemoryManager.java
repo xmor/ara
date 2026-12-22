@@ -81,6 +81,14 @@ public final class SlidingWindowMemoryManager extends AbstractMemoryManager {
     private static final int ANCHOR_COUNT    = 2;
 
     /**
+     * Entries per {@code embedAll} call in {@link #offloadBeforeDiscard}: the trade-off between
+     * the loss a failed group costs (only its own entries are dropped) and the interrupt
+     * latency (the loop checks once per group, not once per entry). A typical eviction range
+     * is one or two groups — one or two provider round trips with a batched adapter.
+     */
+    private static final int EMBED_BATCH_SIZE = 32;
+
+    /**
      * What one attachment is charged against the budget, by category. Chosen on the high side
      * of what providers actually bill so the estimate errs toward evicting early rather than
      * overflowing the model's context.
@@ -396,10 +404,17 @@ public final class SlidingWindowMemoryManager extends AbstractMemoryManager {
      *
      * <p>The whole range goes out as a single {@code upsertAll} call: a per-entry upsert
      * meant one HTTP round-trip to Qdrant per evicted entry, synchronously on the strategy
-     * thread — a 10-entry eviction cost 10 RTTs before the agent could continue. Per-entry
-     * embedding failures are still swallowed individually (embedding can be a remote call
-     * too); a failed batch write is logged and swallowed — offload is best-effort, it must
-     * never break eviction.
+     * thread — a 10-entry eviction cost 10 RTTs before the agent could continue. The
+     * embeddings go out the same way: in groups of {@link #EMBED_BATCH_SIZE} through
+     * {@code embedAll}, so a batched adapter costs one provider round trip per group
+     * instead of one per entry — the 10-entry eviction cost 11 round trips (10 embeds plus
+     * the upsert) before it could continue, and now costs 2. The {@code embedAll} default is
+     * the old sequential per-text loop, so an adapter without batch support degrades to
+     * exactly its previous cost rather than breaking. A failed group drops only its own
+     * entries — the old per-entry loop dropped exactly one on a failure, and a group of
+     * {@link #EMBED_BATCH_SIZE} is the accepted widening of that loss in exchange for the
+     * batched round trips; a failed batch write is logged and swallowed — offload is
+     * best-effort, it must never break eviction.
      *
      * <p><b>P5/U18, 2026-09-23 — interrupt hygiene, not a new budget parameter:</b> neither
      * {@code embed} nor {@code appendToWorkingMemory} (hence this whole eviction path) takes
@@ -412,30 +427,59 @@ public final class SlidingWindowMemoryManager extends AbstractMemoryManager {
      * most — does not restore the interrupt flag itself, and the catch below used to just
      * log and move on to the <em>next</em> entry regardless, one multi-second remote RTT at a
      * time, instead of noticing the deadline had already fired and stopping. Checked once per
-     * iteration (cheap — this method has no other cheap cancellation point) and once more
-     * before the batch write, since {@code upsertAll} is itself another unbounded remote
-     * call.
+     * embedding group — the group is this method's cancellation point: one provider round
+     * trip with a batched adapter, the widest gap the design accepts — and once more before
+     * the batch write, since {@code upsertAll} is itself another unbounded remote call.
      */
     private void offloadBeforeDiscard(int fromInclusive, int toExclusive) {
         if (!offloadEnabled()) {
             return;
         }
-        List<SemanticEntry> batch = new ArrayList<>();
+        // What actually gets offloaded: the entries with a non-blank content, in window
+        // order. Blank ones are skipped before the embed — there is nothing to recall them
+        // with, and a blank text would violate embed's own contract.
+        List<MemoryEntry> offloadable = new ArrayList<>();
         for (int i = fromInclusive; i < toExclusive && i < working.size(); i++) {
+            MemoryEntry e = working.get(i);
+            if (e.content() != null && !e.content().isBlank()) {
+                offloadable.add(e);
+            }
+        }
+        if (offloadable.isEmpty()) {
+            return;
+        }
+        List<SemanticEntry> batch = new ArrayList<>(offloadable.size());
+        // Embed in groups of EMBED_BATCH_SIZE: one embedAll is one provider round trip with
+        // a batched adapter (the interface default degrades to the sequential per-text
+        // loop, so an un-batched implementation costs exactly what it always did). A group
+        // that fails drops only itself, never the whole range.
+        for (int from = 0; from < offloadable.size(); from += EMBED_BATCH_SIZE) {
             if (Thread.currentThread().isInterrupted()) {
                 log.warn("SlidingWindowMemoryManager: offload interrupted — stopping after {} of {} entries",
-                        i - fromInclusive, toExclusive - fromInclusive);
+                        batch.size(), offloadable.size());
                 return;
             }
-            MemoryEntry e = working.get(i);
-            if (e.content() == null || e.content().isBlank()) {
-                continue;
+            int to = Math.min(from + EMBED_BATCH_SIZE, offloadable.size());
+            List<String> texts = new ArrayList<>(to - from);
+            for (int i = from; i < to; i++) {
+                texts.add(offloadable.get(i).content());
             }
             try {
-                batch.add(new SemanticEntry(e.role(), "evicted_context",
-                        e.content(), embeddingClient.embed(e.content())));
+                List<List<Float>> vectors = embeddingClient.embedAll(texts);
+                // The interface contract is one vector per input, in order; a violation would
+                // mis-assign vectors to the wrong entries and corrupt recall silently, so
+                // treat it as a group failure rather than trusting the zip.
+                if (vectors.size() != texts.size()) {
+                    throw new RuntimeException("embedAll returned " + vectors.size()
+                            + " vectors for " + texts.size() + " texts");
+                }
+                for (int j = 0; j < to - from; j++) {
+                    MemoryEntry e = offloadable.get(from + j);
+                    batch.add(new SemanticEntry(e.role(), "evicted_context", e.content(), vectors.get(j)));
+                }
             } catch (RuntimeException ex) {
-                log.warn("SlidingWindowMemoryManager: offload of an evicted entry failed ({})", ex.getMessage());
+                log.warn("SlidingWindowMemoryManager: offload of {} evicted entries failed ({})",
+                        to - from, ex.getMessage());
             }
         }
         if (batch.isEmpty()) {

@@ -26,6 +26,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -38,6 +39,20 @@ import static org.junit.jupiter.api.Assertions.*;
 class ChatJimmyLlmClientTest {
 
     private record ProbeTool(String toolId, String description, String argumentSchema) implements AraTool {
+        @Override public ToolResult execute(String argumentJson) {
+            throw new UnsupportedOperationException("not part of what these tests exercise");
+        }
+    }
+
+    /** A tool whose {@code argumentSchema()} accessor counts how often it is read — building the
+     *  tool catalogue is what reads it, so the count is how many times the catalogue was built. */
+    private record CountingTool(String toolId, String description, AtomicInteger schemaReads) implements AraTool {
+        @Override public String argumentSchema() {
+            schemaReads.incrementAndGet();
+            return """
+                    {"type":"object","properties":{"value":{"type":"string"}},
+                     "required":["value"]}""";
+        }
         @Override public ToolResult execute(String argumentJson) {
             throw new UnsupportedOperationException("not part of what these tests exercise");
         }
@@ -157,6 +172,39 @@ class ChatJimmyLlmClientTest {
             assertTrue(systemPrompt.contains("get_weather"));
             assertTrue(systemPrompt.contains("<tool_calls>"));
         }
+    }
+
+    @Test
+    void the_tool_catalogue_is_built_once_per_tool_set_across_calls() throws Exception {
+        // Unique tool ids: the catalogue cache is process-wide and keyed by tool id, so ids
+        // shared with any other test would let one test observe another's build.
+        String firstId = "catalogue_probe_" + UUID.randomUUID();
+        String secondId = firstId + "_b";
+        AtomicInteger schemaReads = new AtomicInteger();
+
+        try (StubLlmProvider provider = StubLlmProvider.answering("ok")) {
+            LlmCallContext context = new LlmCallContext.Builder()
+                    .agentType("test")
+                    .resolvedTools(List.<AraTool>of(
+                            new CountingTool(firstId, "does the first thing", schemaReads),
+                            new CountingTool(secondId, "does the second thing", schemaReads)))
+                    .build();
+            ChatJimmyLlmClient client = clientPointedAt(provider);
+
+            client.complete(List.of(LlmMessage.user("hi")), context);
+            String firstPrompt = provider.nextRequest()
+                    .path("chatOptions").path("systemPrompt").asText();
+            assertTrue(firstPrompt.contains(firstId));
+            assertTrue(firstPrompt.contains(secondId));
+
+            client.complete(List.of(LlmMessage.user("hi again")), context);
+            String secondPrompt = provider.nextRequest()
+                    .path("chatOptions").path("systemPrompt").asText();
+            assertEquals(firstPrompt, secondPrompt, "the same tool set sends the same catalogue");
+        }
+
+        assertEquals(2, schemaReads.get(),
+                "two calls, one build: each tool's schema is read once per tool set, not per call");
     }
 
     @Test

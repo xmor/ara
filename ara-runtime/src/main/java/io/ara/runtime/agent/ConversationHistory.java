@@ -6,9 +6,11 @@ import io.ara.core.agent.SessionStore;
 import io.ara.core.agent.ToolExchange;
 import io.ara.core.media.MediaRef;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -23,14 +25,21 @@ import java.util.concurrent.locks.ReentrantLock;
  * (the default), this degrades to exactly today's in-memory-only behavior at the cost
  * of one no-op call per turn.
  *
- * <p><strong>Thread-safe.</strong> Writes ({@link #addTurn}, {@link #clear}) happen on the
- * task thread, serialised in practice by the session's execution lock — {@link #writeLock}
- * exists to protect the rarer case that does not hold (e.g. an explicit {@code invalidate}
- * landing from another thread while a task is still in flight), not the common one. Reads
- * ({@link #recentTurns}, {@link #allTurns}, {@link #size}) never take {@link #writeLock} at
- * all: {@code turns} is a {@link CopyOnWriteArrayList}, whose snapshot iteration is always
- * safe against a concurrent {@link #addTurn}/{@link #clear} with no locking and no risk of
- * {@link java.util.ConcurrentModificationException}, unlike a plain {@code ArrayList}.
+ * <p>The history is unbounded on purpose: callers replay up to their own budget and
+ * nothing less. What bounds it in practice is the session's idle TTL — an evicted
+ * session's history is garbage — and no cap is added, because a cap would change what
+ * {@code AgentInstance.mediaSeenBy} can still resolve (media of older turns would stop
+ * being visible to the run) and how far back {@link #truncate} can walk.
+ *
+ * <p><strong>Thread-safe.</strong> Writes ({@link #addTurn}, {@link #clear}, {@link
+ * #truncate}) are serialised by {@link #writeLock} — a {@link ReentrantLock} rather than
+ * a monitor, so a slow {@link SessionStore#appendTurn} call pins the writer's carrier
+ * thread only while it holds the lock, and never any reader's. Reads ({@link
+ * #recentTurns}, {@link #allTurns}, {@link #size}) never take any lock at all: they take
+ * the {@code turns} reference and see an <em>immutable</em> list no writer can ever
+ * mutate — no copying, no locking, no risk of {@link
+ * java.util.ConcurrentModificationException}. A read observes the history as of one
+ * instant: everything before or everything after a concurrent write, never a mix.
  *
  * <p><b>N1/U27, 2026-09-22:</b> this used to be one {@code synchronized(this)} shared by every
  * reader and writer alike. {@code AraRuntime.conversationHistory(...)}/{@code
@@ -43,19 +52,36 @@ import java.util.concurrent.locks.ReentrantLock;
  * change makes a genuinely slow {@code store} implementation free of contention, only of pinning:
  * see {@link SessionStore}'s own javadoc for the non-blocking constraint a real implementation
  * must uphold.
+ *
+ * <p><b>Storage: an immutable snapshot, not a copy-on-write list.</b> Until now the
+ * snapshot was a {@code CopyOnWriteArrayList}, chosen for exactly the lock-free reads the
+ * reference above describes. But a COW list's stable snapshot <em>is</em> the whole array:
+ * every {@link #recentTurns} and {@link #allTurns} copied the entire history even though
+ * {@code recentTurns} returns only its tail and {@code allTurns}' callers only walk it —
+ * an O(turns) copy per task for every session older than its replay budget, paid on the
+ * hot path. An {@link AtomicReference} to an immutable list keeps the same write cost
+ * (one O(turns) copy per {@code addTurn} — what a COW add already paid) and cuts the
+ * reads: {@code allTurns} hands out the reference itself, O(1), and {@code recentTurns}
+ * copies only the tail it returns. The safety argument gets simpler at the same time: an
+ * immutable list cannot be disturbed by a concurrent writer, so there is no snapshot
+ * mechanics left to reason about — and the pinning concern of N1/U27 stays resolved, since
+ * a reader still never blocks on anything.
  */
 public final class ConversationHistory {
 
-    private final List<ConversationTurn> turns;
+    /** The turns, oldest first: readers take the reference, writers swap it under {@link #writeLock}. */
+    private final AtomicReference<List<ConversationTurn>> turns;
     private final SessionStore store;
     private final SessionId sessionId;
-    /** Serialises {@link #addTurn}/{@link #clear} against each other. Dedicated object so callers cannot lock on us. */
+    /** Serialises {@link #addTurn}/{@link #clear}/{@link #truncate} against each other. Dedicated object so callers cannot lock on us. */
     private final ReentrantLock writeLock = new ReentrantLock();
 
     public ConversationHistory(SessionStore store, SessionId sessionId) {
         this.store     = Objects.requireNonNull(store, "store must not be null");
         this.sessionId = Objects.requireNonNull(sessionId, "sessionId must not be null");
-        this.turns     = new CopyOnWriteArrayList<>(store.loadTurns(sessionId));
+        // copyOf: the store contract does not promise the returned list is immutable, and
+        // the reference this seeds is held for the session's whole life.
+        this.turns     = new AtomicReference<>(List.copyOf(store.loadTurns(sessionId)));
     }
 
     /**
@@ -84,7 +110,11 @@ public final class ConversationHistory {
         ConversationTurn turn = new ConversationTurn(userInput, assistantOutput, media, toolCalls);
         writeLock.lock();
         try {
-            turns.add(turn);
+            List<ConversationTurn> current = turns.get();
+            List<ConversationTurn> next = new ArrayList<>(current.size() + 1);
+            next.addAll(current);
+            next.add(turn);
+            turns.set(Collections.unmodifiableList(next));
             store.appendTurn(sessionId, turn);
         } finally {
             writeLock.unlock();
@@ -96,20 +126,25 @@ public final class ConversationHistory {
      * oldest-first. If {@code maxTurns <= 0} or the history is empty, returns an empty list.
      */
     public List<ConversationTurn> recentTurns(int maxTurns) {
-        List<ConversationTurn> snapshot = List.copyOf(turns);   // stable: a COW list never mutates under us
-        if (maxTurns <= 0 || snapshot.isEmpty()) return List.of();
-        int from = Math.max(0, snapshot.size() - maxTurns);
-        return List.copyOf(snapshot.subList(from, snapshot.size()));
+        if (maxTurns <= 0) return List.of();
+        List<ConversationTurn> all = turns.get();
+        if (all.size() <= maxTurns) return all;   // the whole history fits: it is the snapshot, no copy
+        int from = all.size() - maxTurns;
+        return List.copyOf(all.subList(from, all.size()));
     }
 
-    /** Returns an immutable snapshot of every recorded turn, oldest-first. */
+    /**
+     * Returns an immutable snapshot of every recorded turn, oldest-first. The snapshot is the
+     * reference itself — immutable lists need no copy — so this is O(1) no matter how long
+     * the session has been running.
+     */
     public List<ConversationTurn> allTurns() {
-        return List.copyOf(turns);
+        return turns.get();
     }
 
     /** Total number of turns recorded so far. */
     public int size() {
-        return turns.size();
+        return turns.get().size();
     }
 
     /**
@@ -124,17 +159,17 @@ public final class ConversationHistory {
         int keep = Math.max(0, keepTurns);
         writeLock.lock();
         try {
-            int dropped = turns.size() - keep;
+            List<ConversationTurn> current = turns.get();
+            int dropped = current.size() - keep;
             if (dropped <= 0) return 0;
-            List<ConversationTurn> kept = List.copyOf(turns.subList(0, keep));
+            List<ConversationTurn> kept = List.copyOf(current.subList(0, keep));
             if (store != SessionStore.noop()) {
                 var state = store.loadState(sessionId);
                 store.delete(sessionId);
                 if (!state.isEmpty()) store.saveState(sessionId, state);
                 kept.forEach(turn -> store.appendTurn(sessionId, turn));
             }
-            turns.clear();
-            turns.addAll(kept);
+            turns.set(kept);
             return dropped;
         } finally {
             writeLock.unlock();
@@ -145,7 +180,7 @@ public final class ConversationHistory {
     public void clear() {
         writeLock.lock();
         try {
-            turns.clear();
+            turns.set(List.of());
         } finally {
             writeLock.unlock();
         }
