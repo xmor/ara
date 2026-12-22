@@ -86,7 +86,7 @@ class DefaultWiringFactoryTest {
     @Test
     void namedModelId_resolvesTransportFromRegistry() {
         var registry = registryWithNamedClients(new AtomicInteger(), "modelA");
-        var factory = new DefaultWiringFactory(registry, "modelA", cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(registry, "modelA", cfg -> ToolRegistry.empty()).build();
 
         AgentWiring wiring = factory.build(configWithPrimary("modelA"));
 
@@ -98,7 +98,7 @@ class DefaultWiringFactoryTest {
     @Test
     void sameModelId_differentTemperature_sharesTheSameTransportInstance() {
         var registry = registryWithNamedClients(new AtomicInteger(), "modelA");
-        var factory = new DefaultWiringFactory(registry, "modelA", cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(registry, "modelA", cfg -> ToolRegistry.empty()).build();
 
         AgentConfig hot = AgentConfig.defaults().agentType("t")
                 .primaryLlm(LlmProfile.builder().modelId("modelA").temperature(1.5).build()).build();
@@ -123,7 +123,7 @@ class DefaultWiringFactoryTest {
         };
         DefaultResourceRegistry<LlmTransport, LlmClient> registry =
                 new DefaultResourceRegistry<>(clientFactory::create, client -> { });
-        var factory = new DefaultWiringFactory(registry, "default", cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(registry, "default", cfg -> ToolRegistry.empty()).build();
 
         LlmProfile inline = LlmProfile.builder()
                 .modelId("ignored")
@@ -147,7 +147,7 @@ class DefaultWiringFactoryTest {
         LlmClientFactory clientFactory = transport -> new StubClient("inline:" + transport.apiKey());
         DefaultResourceRegistry<LlmTransport, LlmClient> registry =
                 new DefaultResourceRegistry<>(clientFactory::create, client -> { });
-        var factory = new DefaultWiringFactory(registry, "default", cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(registry, "default", cfg -> ToolRegistry.empty()).build();
 
         LlmProfile profileA = LlmProfile.builder().modelId("x").baseUrl("http://h").modelName("m").apiKey("key-A").build();
         LlmProfile profileB = LlmProfile.builder().modelId("x").baseUrl("http://h").modelName("m").apiKey("key-B").build();
@@ -163,7 +163,7 @@ class DefaultWiringFactoryTest {
     @Test
     void failoverPolicy_buildsFailoverClientOverPinnedLeasesInProfileOrder() {
         var registry = registryWithNamedClients(new AtomicInteger(), "primary", "fallback1");
-        var factory = new DefaultWiringFactory(registry, "primary", cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(registry, "primary", cfg -> ToolRegistry.empty()).build();
 
         AgentWiring wiring = factory.build(configWithPolicy(LlmSelectionPolicy.FAILOVER, "primary", "fallback1"));
 
@@ -183,8 +183,10 @@ class DefaultWiringFactoryTest {
         registry.seed("primary", new FailingClient("primary"));
         registry.seed("fallback", new StubClient("fallback"));
 
-        var factory = new DefaultWiringFactory(registry, "primary", null, Map.of(),
-                cfg -> ToolRegistry.empty(), MediaStore.noop(), telemetry);
+        var factory = DefaultWiringFactory.builder(registry, "primary", cfg -> ToolRegistry.empty())
+                .mediaStore(MediaStore.noop())
+                .telemetry(telemetry)
+                .build();
 
         AgentWiring wiring = factory.build(configWithPolicy(LlmSelectionPolicy.FAILOVER, "primary", "fallback"));
         wiring.llm().complete(List.of(), (LlmCallContext) null);
@@ -205,7 +207,7 @@ class DefaultWiringFactoryTest {
     @Test
     void roundRobinPolicy_givesEachWiringItsOwnIndependentCounter() {
         var registry = registryWithNamedClients(new AtomicInteger(), "a", "b");
-        var factory = new DefaultWiringFactory(registry, "a", cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(registry, "a", cfg -> ToolRegistry.empty()).build();
         AgentConfig config = configWithPolicy(LlmSelectionPolicy.ROUND_ROBIN, "a", "b");
 
         AgentWiring wiring1 = factory.build(config);
@@ -226,7 +228,7 @@ class DefaultWiringFactoryTest {
     @Test
     void primaryOnlyPolicy_leasesOnlyThePrimaryProfile() {
         var registry = registryWithNamedClients(new AtomicInteger(), "primary", "fallback1");
-        var factory = new DefaultWiringFactory(registry, "primary", cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(registry, "primary", cfg -> ToolRegistry.empty()).build();
 
         AgentWiring wiring = factory.build(configWithPolicy(LlmSelectionPolicy.PRIMARY_ONLY, "primary", "fallback1"));
 
@@ -249,7 +251,7 @@ class DefaultWiringFactoryTest {
         // "boom" is never seeded, so pin("boom") throws IllegalStateException before the factory
         // is even reached via pinOrCreate — force it through the inline-override path instead,
         // which does invoke the factory directly.
-        var factory = new DefaultWiringFactory(registry, "primary", cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(registry, "primary", cfg -> ToolRegistry.empty()).build();
 
         LlmProfile failingInline = LlmProfile.builder()
                 .modelId("boom").baseUrl("http://h").modelName("boom").build();
@@ -272,7 +274,7 @@ class DefaultWiringFactoryTest {
     @Test
     void logIoEnabled_wrapsWithLoggingLlmClient() {
         var registry = registryWithNamedClients(new AtomicInteger(), "primary");
-        var factory = new DefaultWiringFactory(registry, "primary", cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(registry, "primary", cfg -> ToolRegistry.empty()).build();
 
         AgentConfig config = AgentConfig.defaults()
                 .agentType("t")
@@ -293,7 +295,7 @@ class DefaultWiringFactoryTest {
                         transport -> new StubClient("built:" + transport.modelName() + "#" + buildCount.incrementAndGet()),
                         client -> { });
         long v1 = registry.publish("modelA", placeholderTransport("modelA"));
-        var factory = new DefaultWiringFactory(registry, "modelA", cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(registry, "modelA", cfg -> ToolRegistry.empty()).build();
 
         AgentConfig pinnedConfig = AgentConfig.defaults()
                 .agentType("t")
@@ -322,7 +324,7 @@ class DefaultWiringFactoryTest {
     @Test
     void pinnedTransportVersion_thatNeverExisted_throwsRatherThanFallingBackToDefault() {
         var registry = registryWithNamedClients(new AtomicInteger(), "modelA");
-        var factory = new DefaultWiringFactory(registry, "modelA", cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(registry, "modelA", cfg -> ToolRegistry.empty()).build();
 
         AgentConfig config = AgentConfig.defaults()
                 .agentType("t")

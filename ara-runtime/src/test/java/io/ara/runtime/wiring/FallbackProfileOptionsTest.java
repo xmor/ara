@@ -78,7 +78,8 @@ class FallbackProfileOptionsTest {
         Model qwen = new Model("qwen", true);
         Model gptOss = new Model("gpt-oss", false);
         AgentConfig config = agent(LlmSelectionPolicy.FAILOVER);
-        AgentWiring wiring = new DefaultWiringFactory(registryOf(qwen, gptOss), "qwen", cfg -> ToolRegistry.empty())
+        AgentWiring wiring = DefaultWiringFactory.builder(registryOf(qwen, gptOss), "qwen", cfg -> ToolRegistry.empty())
+                .build()
                 .build(config);
 
         assertEquals("ok-gpt-oss", ask(wiring.llm(), config).text());
@@ -95,7 +96,8 @@ class FallbackProfileOptionsTest {
         Model qwen = new Model("qwen", false);
         Model gptOss = new Model("gpt-oss", false);
         AgentConfig config = agent(LlmSelectionPolicy.ROUND_ROBIN);
-        AgentWiring wiring = new DefaultWiringFactory(registryOf(qwen, gptOss), "qwen", cfg -> ToolRegistry.empty())
+        AgentWiring wiring = DefaultWiringFactory.builder(registryOf(qwen, gptOss), "qwen", cfg -> ToolRegistry.empty())
+                .build()
                 .build(config);
 
         ask(wiring.llm(), config);

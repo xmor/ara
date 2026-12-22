@@ -77,8 +77,9 @@ class DefaultWiringFactoryMcpTest {
                 () -> { opens.incrementAndGet(); return new FakeMcpClient("fs"); },
                 client -> List.of());
 
-        var factory = new DefaultWiringFactory(namedLlmRegistry(), "m",
-                mcpTransports, Map.of("filesystem-mcp", binding), cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(namedLlmRegistry(), "m", cfg -> ToolRegistry.empty())
+                .mcpServers(mcpTransports, Map.of("filesystem-mcp", binding))
+                .build();
 
         AgentConfig config = configWithMcpServer("filesystem-mcp");
         AgentWiring wiringA = factory.build(config);
@@ -100,8 +101,9 @@ class DefaultWiringFactoryMcpTest {
         FakeMcpClient client = new FakeMcpClient("fs");
         McpServerBinding binding = new McpServerBinding(() -> client, c -> List.of());
 
-        var factory = new DefaultWiringFactory(namedLlmRegistry(), "m",
-                mcpTransports, Map.of("filesystem-mcp", binding), cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(namedLlmRegistry(), "m", cfg -> ToolRegistry.empty())
+                .mcpServers(mcpTransports, Map.of("filesystem-mcp", binding))
+                .build();
 
         AgentConfig config = configWithMcpServer("filesystem-mcp");
         AgentWiring wiringA = factory.build(config);
@@ -120,8 +122,9 @@ class DefaultWiringFactoryMcpTest {
         FakeMcpClient clientV1 = new FakeMcpClient("fs-v1");
         McpServerBinding binding = new McpServerBinding(() -> clientV1, c -> List.of());
 
-        var factory = new DefaultWiringFactory(namedLlmRegistry(), "m",
-                mcpTransports, Map.of("filesystem-mcp", binding), cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(namedLlmRegistry(), "m", cfg -> ToolRegistry.empty())
+                .mcpServers(mcpTransports, Map.of("filesystem-mcp", binding))
+                .build();
 
         AgentConfig config = configWithMcpServer("filesystem-mcp");
         AgentWiring wiringA = factory.build(config);   // opens clientV1 lazily, on first use
@@ -144,8 +147,7 @@ class DefaultWiringFactoryMcpTest {
                 DefaultResourceRegistry.forCloseable(java.util.function.Supplier::get);
         AraTool statelessTool = fakeTool("search");
 
-        var factory = new DefaultWiringFactory(namedLlmRegistry(), "m",
-                mcpTransports, Map.of(), cfg -> new ToolRegistry() {
+        var factory = DefaultWiringFactory.builder(namedLlmRegistry(), "m", cfg -> new ToolRegistry() {
                     @Override public List<AraTool> resolveEnabled(List<String> ids) { return List.of(statelessTool); }
                     @Override public java.util.Optional<AraTool> findById(String toolId) {
                         return toolId.equals("search") ? java.util.Optional.of(statelessTool) : java.util.Optional.empty();
@@ -153,7 +155,9 @@ class DefaultWiringFactoryMcpTest {
                     @Override public ToolResult execute(String toolId, String argumentJson) {
                         return ToolResult.success(toolId, "ok");
                     }
-                });
+                })
+                .mcpServers(mcpTransports, Map.of())
+                .build();
 
         AgentWiring wiring = factory.build(configWithMcpServer("unregistered-server"));
         assertTrue(wiring.toolRegistry().findById("search").isPresent());
@@ -168,8 +172,7 @@ class DefaultWiringFactoryMcpTest {
         McpServerBinding binding = new McpServerBinding(() -> new FakeMcpClient("fs"), c -> List.of(mcpTool));
         AraTool statelessTool = fakeTool("stateless_tool");
 
-        var factory = new DefaultWiringFactory(namedLlmRegistry(), "m",
-                mcpTransports, Map.of("filesystem-mcp", binding), cfg -> new ToolRegistry() {
+        var factory = DefaultWiringFactory.builder(namedLlmRegistry(), "m", cfg -> new ToolRegistry() {
                     @Override public List<AraTool> resolveEnabled(List<String> ids) { return List.of(statelessTool); }
                     @Override public java.util.Optional<AraTool> findById(String toolId) {
                         return toolId.equals("stateless_tool") ? java.util.Optional.of(statelessTool) : java.util.Optional.empty();
@@ -177,7 +180,9 @@ class DefaultWiringFactoryMcpTest {
                     @Override public ToolResult execute(String toolId, String argumentJson) {
                         return ToolResult.success(toolId, "ok");
                     }
-                });
+                })
+                .mcpServers(mcpTransports, Map.of("filesystem-mcp", binding))
+                .build();
 
         AgentWiring wiring = factory.build(configWithMcpServer("filesystem-mcp"));
         assertTrue(wiring.toolRegistry().findById("mcp_tool").isPresent());
@@ -194,8 +199,9 @@ class DefaultWiringFactoryMcpTest {
                 c -> List.of());
 
         DefaultResourceRegistry<LlmTransport, LlmClient> llmTransports = namedLlmRegistry();
-        var factory = new DefaultWiringFactory(llmTransports, "m",
-                mcpTransports, Map.of("broken-mcp", failingBinding), cfg -> ToolRegistry.empty());
+        var factory = DefaultWiringFactory.builder(llmTransports, "m", cfg -> ToolRegistry.empty())
+                .mcpServers(mcpTransports, Map.of("broken-mcp", failingBinding))
+                .build();
 
         AgentConfig config = configWithMcpServer("broken-mcp");
 

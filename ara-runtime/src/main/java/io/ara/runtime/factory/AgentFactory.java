@@ -392,9 +392,14 @@ public final class AgentFactory implements AgentLifecycleManager, AutoCloseable 
                 ? sid -> scopedMemoryManagerFactory.apply(new MemoryScope(config, sid))
                 : sid -> memoryManagerFactory.apply(config);
         ToolRegistry toolRegistry = ContractToolRegistry.wrap(toolRegistryFactory.apply(config), contractTools);
-        WiringFactory wiringFactory = new DefaultWiringFactory(
-                llmTransports, defaultLlmClientId, mcpTransports, mcpServers, cfg -> toolRegistry,
-                mediaStore, telemetry, artifactExtractor, circuitStates, toolPolicies);
+        WiringFactory wiringFactory = DefaultWiringFactory.builder(llmTransports, defaultLlmClientId, cfg -> toolRegistry)
+                .mcpServers(mcpTransports, mcpServers)
+                .mediaStore(mediaStore)
+                .telemetry(telemetry)
+                .artifactExtractor(artifactExtractor)
+                .circuitStates(circuitStates)
+                .toolPolicies(toolPolicies)
+                .build();
         AgentInterceptorChain chain = new AgentInterceptorChain(interceptors);
         return new AgentInstance(config, wiringFactory, sessionMemoryFactory, executionPlanner, chain, telemetry, sessionStore,
                 checkpointStore, suspensionListener);
