@@ -110,7 +110,10 @@ public final class ToolCallParser {
         // cost O(n) work per "{" — quadratic. The stack touches each character once and
         // records an object when its own "{" is popped; nested objects pop inner-first,
         // so the spans are sorted back into start-position order — the order the
-        // priority loop below relies on.
+        // priority loop below relies on. A quote counts only inside an object: outside
+        // every object it is prose (27" wide, a quotation left open), and counting it
+        // would put the JSON that follows inside a string and lose the call. The old
+        // per-"{" scan started each object outside any string; this keeps that.
         List<Span> spans = new ArrayList<>();
         int[] open   = new int[8];
         int depth    = 0;
@@ -120,7 +123,7 @@ public final class ToolCallParser {
             char c = output.charAt(i);
             if (escape)                { escape = false;       continue; }
             if (c == '\\' && inString) { escape = true;        continue; }
-            if (c == '"')              { inString = !inString; continue; }
+            if (c == '"' && depth > 0) { inString = !inString; continue; }
             if (inString)              {                       continue; }
             if (c == '{') {
                 if (depth == open.length) open = Arrays.copyOf(open, depth * 2);

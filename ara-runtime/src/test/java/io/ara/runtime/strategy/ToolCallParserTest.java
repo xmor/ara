@@ -108,4 +108,30 @@ class ToolCallParserTest {
         assertEquals(ToolCallParser.extractToolName(SCHEMA_JSON), parsed.toolId());
         assertEquals(ToolCallParser.extractToolArgs(SCHEMA_JSON), parsed.argumentJson());
     }
+
+    /**
+     * A quote in the prose before the call is prose: an odd one ("27\"", a quotation left open) used to make the
+     * single-pass scan read the JSON after it as the inside of a string, and the call was lost.
+     */
+    @Test
+    void anUnpairedQuoteInTheProseBeforeTheCall_doesNotHideIt() {
+        String[] texts = {
+            "Lo schermo è da 27\" e cerco: {\"tool_id\":\"search\",\"arguments\":{\"q\":\"x\"}}",
+            "He said \"hi. Now {\"tool_id\":\"search\",\"arguments\":{\"q\":\"x\"}}",
+        };
+        for (String text : texts) {
+            ToolCallParser.ToolCallRequest parsed = ToolCallParser.extractInline(text).orElseThrow(() -> new AssertionError(text));
+            assertEquals("search", parsed.toolId(), text);
+            assertEquals("{\"q\":\"x\"}", parsed.argumentJson(), text);
+        }
+    }
+
+    /** A brace inside a string value is part of the string, as before. */
+    @Test
+    void aBraceInsideAStringValue_isText() {
+        String text = "Ecco: {\"tool_id\":\"note\",\"arguments\":{\"text\":\"use } and { freely\"}}";
+        ToolCallParser.ToolCallRequest parsed = ToolCallParser.extractInline(text).orElseThrow();
+        assertEquals("note", parsed.toolId());
+        assertEquals("{\"text\":\"use } and { freely\"}", parsed.argumentJson());
+    }
 }
