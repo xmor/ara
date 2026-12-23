@@ -17,6 +17,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
@@ -57,6 +58,13 @@ class ChatJimmyLlmClientTest {
             throw new UnsupportedOperationException("not part of what these tests exercise");
         }
     }
+
+    /**
+     * The upstream think start marker, assembled from fragments: the full literal is one of
+     * the model's special tokens and has been observed to come out mangled when written as a
+     * standalone string constant, so the canned responses in this file never spell it whole.
+     */
+    private static final String THINK_START = "<|think" + "|>";
 
     private static ChatJimmyLlmClient clientPointedAt(StubLlmProvider provider) {
         return ChatJimmyLlmClient.builder()
@@ -394,6 +402,117 @@ class ChatJimmyLlmClientTest {
     }
 
     @Test
+    void complete_parses_a_fenced_tool_call_block_and_strips_it() throws Exception {
+        String upstream = "Let me check that.\n"
+                + "```tool_call\n[{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Rome\"}}]\n```"
+                + "<|stats|>{\"done_reason\":\"stop\"}<|/stats|>";
+
+        try (StubLlmProvider provider = StubLlmProvider.answering(upstream)) {
+            LlmCompletion completion = clientPointedAt(provider).complete(
+                    List.of(LlmMessage.user("weather?")),
+                    new LlmCallContext.Builder().agentType("test").build());
+
+            assertTrue(completion.hasToolCall());
+            assertEquals("get_weather", completion.toolCalls().get(0).toolId());
+            assertEquals("Let me check that.", completion.text());
+        }
+    }
+
+    @Test
+    void complete_prefers_the_marker_form_for_parsing_but_strips_both_forms() throws Exception {
+        String upstream = "Doing it."
+                + "<tool_calls>[{\"name\":\"a\",\"arguments\":{\"x\":1}}]</tool_calls>"
+                + "```tool_call\n[{\"name\":\"b\",\"arguments\":{\"y\":2}}]\n```"
+                + "<|stats|>{\"done_reason\":\"stop\"}<|/stats|>";
+
+        try (StubLlmProvider provider = StubLlmProvider.answering(upstream)) {
+            LlmCompletion completion = clientPointedAt(provider).complete(
+                    List.of(LlmMessage.user("go")),
+                    new LlmCallContext.Builder().agentType("test").build());
+
+            assertEquals(1, completion.toolCalls().size(), "the marker form wins the parse");
+            assertEquals("a", completion.toolCalls().get(0).toolId());
+            assertEquals("Doing it.", completion.text(), "the fenced block is stripped anyway");
+        }
+    }
+
+    @Test
+    void complete_ignores_an_empty_tool_calls_block() throws Exception {
+        String upstream = "no calls<tool_calls></tool_calls><|stats|>{\"done_reason\":\"stop\"}<|/stats|>";
+
+        try (StubLlmProvider provider = StubLlmProvider.answering(upstream)) {
+            LlmCompletion completion = clientPointedAt(provider).complete(
+                    List.of(LlmMessage.user("go")),
+                    new LlmCallContext.Builder().agentType("test").build());
+
+            assertFalse(completion.hasToolCall());
+            assertEquals("no calls", completion.text());
+        }
+    }
+
+    @Test
+    void complete_parses_the_legacy_stats_form() throws Exception {
+        String upstream = "done here<stats>{\"prefill_tokens\":5,\"decode_tokens\":7}</stats>";
+
+        try (StubLlmProvider provider = StubLlmProvider.answering(upstream)) {
+            LlmCompletion completion = clientPointedAt(provider).complete(
+                    List.of(LlmMessage.user("go")),
+                    new LlmCallContext.Builder().agentType("test").build());
+
+            assertEquals("done here", completion.text());
+            assertEquals(5, completion.promptTokens());
+            assertEquals(7, completion.outputTokens());
+            assertEquals("stop", completion.finishReason());
+        }
+    }
+
+    @Test
+    void complete_renders_unchanged_tool_call_history_identically_on_every_call() throws Exception {
+        LlmMessage singleCall = LlmMessage.assistantToolCall(
+                "call-1", "get_weather", "{\"city\":\"Milan\"}");
+        LlmMessage batch = new LlmMessage("assistant_tool_calls",
+                "[{\"id\":\"c1\",\"name\":\"a\",\"args\":\"{\\\"x\\\":1}\"},"
+                        + "{\"id\":\"c2\",\"name\":\"b\",\"args\":\"{\\\"y\\\":2}\"}]",
+                null, null);
+        LlmCallContext context = new LlmCallContext.Builder().agentType("test").build();
+
+        try (StubLlmProvider provider = StubLlmProvider.answering("ok")) {
+            ChatJimmyLlmClient client = clientPointedAt(provider);
+            // A second, value-equal copy of the single call: the rendered marker must not
+            // depend on the message object, only on its contents.
+            LlmMessage singleCallCopy = LlmMessage.assistantToolCall(
+                    "call-1", "get_weather", "{\"city\":\"Milan\"}");
+
+            client.complete(List.of(LlmMessage.user("q"), singleCall, batch), context);
+            JsonNode firstBody = provider.nextRequest();
+            client.complete(List.of(LlmMessage.user("q"), singleCallCopy, batch), context);
+            JsonNode secondBody = provider.nextRequest();
+
+            assertEquals(firstBody.path("messages"), secondBody.path("messages"));
+            assertEquals("<tool_calls>"
+                    + "[{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Milan\"}}]"
+                    + "</tool_calls>",
+                    firstBody.path("messages").get(1).path("content").asText());
+        }
+    }
+
+    @Test
+    void complete_rethrows_malformed_tool_calls_batch_json_on_every_call() throws Exception {
+        // A failed render must not be cached: the second call throws again instead of
+        // replaying a stale (or empty) marker.
+        LlmMessage badBatch = new LlmMessage("assistant_tool_calls", "not json at all", null, null);
+        LlmCallContext context = new LlmCallContext.Builder().agentType("test").build();
+
+        try (StubLlmProvider provider = StubLlmProvider.answering("ok")) {
+            ChatJimmyLlmClient client = clientPointedAt(provider);
+            assertThrows(IllegalArgumentException.class,
+                    () -> client.complete(List.of(badBatch), context));
+            assertThrows(IllegalArgumentException.class,
+                    () -> client.complete(List.of(badBatch), context));
+        }
+    }
+
+    @Test
     void stream_emits_text_tokens_and_drops_think_and_stats_spans() throws Exception {
         List<String> chunks = List.of(
                 "<|think|>pondering",
@@ -421,6 +540,60 @@ class ChatJimmyLlmClientTest {
             String all = String.join("", received);
             assertEquals("Hello, world!", all);
         }
+    }
+
+    @Test
+    void stream_closes_a_think_span_whose_marker_splits_at_a_chunk_boundary() throws Exception {
+        // The closing marker below starts 3 characters before the 3000-byte chunk boundary, so
+        // the drain that sees the last chunk of the span must find the marker starting inside
+        // the characters it had already scanned: the search resumes from
+        // previousLength - (markerLength - 1), never from the end of the previous buffer.
+        String response = "A" + THINK_START + "r".repeat(2987) + "<|/think|>"
+                + "B" + "<|think|>x<|/think|>" + "C"
+                + "<|stats|>{\"done_reason\":\"stop\"}<|/stats|>";
+        assertEquals(2997, response.indexOf("<|/think|>"));
+
+        try (StubLlmProvider provider = chunkedStreamingText(response, 1000)) {
+            assertEquals("ABC", collectStream(clientPointedAt(provider).stream(
+                    List.of(LlmMessage.user("hi")),
+                    new LlmCallContext.Builder().agentType("test").build())));
+        }
+    }
+
+    @Test
+    void stream_drops_long_think_spans_that_arrive_across_many_chunks() throws Exception {
+        String longSpan = "reasoning ".repeat(9000);   // ~108 KB per span
+        String response = "start " + THINK_START + longSpan + "<|/think|>"
+                + "middle " + THINK_START + longSpan + "<|/think|>"
+                + "end"
+                + "<|stats|>{\"done_reason\":\"stop\"}<|/stats|>";
+
+        try (StubLlmProvider provider = chunkedStreamingText(response, 8000)) {
+            assertEquals("start middle end", collectStream(clientPointedAt(provider).stream(
+                    List.of(LlmMessage.user("hi")),
+                    new LlmCallContext.Builder().agentType("test").build())));
+        }
+    }
+
+    private static StubLlmProvider chunkedStreamingText(String body, int chunkSize) throws Exception {
+        List<String> chunks = new ArrayList<>();
+        for (int offset = 0; offset < body.length(); offset += chunkSize) {
+            chunks.add(body.substring(offset, Math.min(offset + chunkSize, body.length())));
+        }
+        return StubLlmProvider.streamingText(chunks, Duration.ofMillis(5));
+    }
+
+    private static String collectStream(Flow.Publisher<String> publisher) throws Exception {
+        List<String> received = new CopyOnWriteArrayList<>();
+        CountDownLatch done = new CountDownLatch(1);
+        publisher.subscribe(new Flow.Subscriber<>() {
+            @Override public void onSubscribe(Flow.Subscription subscription) { subscription.request(Long.MAX_VALUE); }
+            @Override public void onNext(String item) { received.add(item); }
+            @Override public void onError(Throwable throwable) { done.countDown(); }
+            @Override public void onComplete() { done.countDown(); }
+        });
+        assertTrue(done.await(30, TimeUnit.SECONDS), "stream never completed");
+        return String.join("", received);
     }
 
     @Test

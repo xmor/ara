@@ -16,6 +16,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
 import java.util.concurrent.SubmissionPublisher;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -127,6 +128,31 @@ public class ChatJimmyLlmClient implements LlmClient {
      * the iterations.
      */
     private static final Map<String, String> TOOL_PROMPT_CACHE = new ConcurrentHashMap<>();
+
+    /**
+     * Rendered {@code <tool_calls>} markers keyed by the {@link LlmMessage} that produced them.
+     *
+     * <p>Why the cache is worth it at all: chatjimmy has no native tool channel, so every
+     * request re-renders the whole tool-call history from the conversation, and a ReAct run
+     * sends that same history on every iteration. Rendering re-parses each call's argument
+     * JSON (Jackson {@code readTree}) and re-serialises it, so an unchanged message paid a
+     * full parse-and-write round trip on every call — O(k²) of that work over a run with
+     * k tool turns, for output that never changes.
+     *
+     * <p>Keyed by the message object rather than a content string: the strategy's
+     * incremental message buffer reuses the same {@link LlmMessage} instances across
+     * iterations, so the hot path is a direct hit. The rendered marker is a pure function of
+     * the message's immutable fields, so value-equal messages — which the map's equals treats
+     * as the same key — render identically; nothing about correctness depends on identity.
+     * The key is weak (rather than a sized LRU) so the cache is exactly as large as the live
+     * conversation: dead messages are reclaimed with the messages themselves and there is no
+     * bound to tune.
+     *
+     * <p>Thread-safety: the client is shared by every concurrent call, so the map is guarded
+     * by its own monitor; the critical section is a map get/put plus, on a miss, the render's
+     * parse-and-serialise — CPU work only, never a block.
+     */
+    private final Map<LlmMessage, String> toolCallMarkerCache = new WeakHashMap<>();
 
     // ── Upstream text-stream markers ─────────────────────────────────────────
 
@@ -317,9 +343,10 @@ public class ChatJimmyLlmClient implements LlmClient {
                 case "user" -> upstreamMessages.add(upstreamMessage("user", m.content()));
                 case "assistant" -> upstreamMessages.add(upstreamMessage("assistant", m.content()));
                 case "assistant_tool_call" -> upstreamMessages.add(upstreamMessage("assistant",
-                        renderToolCallMarker(List.of(new ToolCallEntry(m.toolCallId(), m.toolName(), m.content())))));
+                        renderedToolCallMarker(m, () -> renderToolCallMarker(List.of(
+                                new ToolCallEntry(m.toolCallId(), m.toolName(), m.content()))))));
                 case "assistant_tool_calls" -> upstreamMessages.add(upstreamMessage("assistant",
-                        renderToolCallMarker(parseParallelToolCallsJson(m.content()))));
+                        renderedToolCallMarker(m, () -> renderToolCallMarker(parseParallelToolCallsJson(m.content())))));
                 case "tool" -> upstreamMessages.add(upstreamMessage("user",
                         "Tool \"" + m.toolName() + "\" returned:\n" + nullToEmpty(m.content())));
                 default -> upstreamMessages.add(upstreamMessage("user", "[" + m.role() + "] " + m.content()));
@@ -403,6 +430,19 @@ public class ChatJimmyLlmClient implements LlmClient {
 
     private static String nullToEmpty(String s) {
         return s != null ? s : "";
+    }
+
+    /** The rendered {@code <tool_calls>} marker for one tool-call message: a cache hit, or a
+     *  render via {@code renderer} stored for the message's remaining lifetime. */
+    private String renderedToolCallMarker(LlmMessage message, Supplier<String> renderer) {
+        synchronized (toolCallMarkerCache) {
+            String marker = toolCallMarkerCache.get(message);
+            if (marker == null) {
+                marker = renderer.get();
+                toolCallMarkerCache.put(message, marker);
+            }
+            return marker;
+        }
     }
 
     /** Serialises tool calls back into the {@code <tool_calls>[...]</tool_calls>} marker the
@@ -644,20 +684,59 @@ public class ChatJimmyLlmClient implements LlmClient {
      * on {@link Flow.Publisher}&lt;String&gt; — see {@link #stream}). A trailing
      * {@link #MARKER_LOOKBEHIND} characters are withheld from every non-final flush so a marker
      * split across two network chunks is never emitted as text.
+     *
+     * <p>The pump keeps one {@link PumpState} per response. While a span is open the buffer is
+     * not truncated — it grows until the span's closing marker arrives — so searching for that
+     * marker from position 0 on every chunk would re-scan the whole retained span each time:
+     * O(S²/chunk) character comparisons for a span of S characters. The state remembers where
+     * the previous search ended and only new data (plus the characters a closing marker could
+     * still be completing) is ever scanned again: the total work over a response is linear in
+     * its size. The old scan-from-0 loop was correct but quadratic, which shows up as seconds
+     * of CPU on the streaming worker for multi-MB reasoning spans.
      */
     private void pumpStream(InputStream in, SubmissionPublisher<String> publisher) throws IOException {
         StringBuilder buffer = new StringBuilder();
+        PumpState state = new PumpState();
         byte[] chunk = new byte[8192];
         int n;
         while ((n = in.read(chunk)) != -1) {
             buffer.append(new String(chunk, 0, n, StandardCharsets.UTF_8));
-            drainBuffer(buffer, publisher, false);
+            drainBuffer(buffer, publisher, false, state);
         }
-        drainBuffer(buffer, publisher, true);
+        drainBuffer(buffer, publisher, true, state);
     }
 
-    private void drainBuffer(StringBuilder buffer, SubmissionPublisher<String> publisher, boolean finalFlush) {
+    /**
+     * Drain state for one streamed response: which span is currently open (its closing marker,
+     * or none) and where the next search for that marker may resume. Mutated by exactly one
+     * virtual thread — the pump for this response — and never shared between responses.
+     */
+    private static final class PumpState {
+        /** The closing marker of the span open in the buffer, or {@code null} when no span is open. */
+        String openSpanEnd = null;
+        /**
+         * Index from which the next search for {@link #openSpanEnd} resumes. Only a marker that
+         * ends in newly appended data can be newly complete — one that ended earlier was already
+         * found by the previous drain — so the search may start at {@code previousLength -
+         * (openSpanEnd.length() - 1)}: the latest position a split marker could start from.
+         */
+        int endSearchFrom = 0;
+    }
+
+    private void drainBuffer(StringBuilder buffer, SubmissionPublisher<String> publisher,
+                             boolean finalFlush, PumpState state) {
         while (true) {
+            if (state.openSpanEnd != null) {
+                int end = buffer.indexOf(state.openSpanEnd, state.endSearchFrom);
+                if (end == -1) {
+                    state.endSearchFrom = Math.max(0, buffer.length() - (state.openSpanEnd.length() - 1));
+                    return; // closing marker hasn't arrived yet — wait for more data
+                }
+                buffer.delete(0, end + state.openSpanEnd.length());
+                state.openSpanEnd = null;
+                continue;
+            }
+
             int thinkIdx = buffer.indexOf(THINK_START);
             int statsIdx = buffer.indexOf(STATS_START);
             int earliest = earliestIndex(thinkIdx, statsIdx);
@@ -676,17 +755,12 @@ public class ChatJimmyLlmClient implements LlmClient {
                 buffer.delete(0, earliest);
             }
 
-            if (buffer.indexOf(THINK_START) == 0) {
-                int end = buffer.indexOf(THINK_END);
-                if (end == -1) return; // closing marker hasn't arrived yet — wait for more data
-                buffer.delete(0, end + THINK_END.length());
-                continue;
-            }
-
-            // STATS_START is at position 0
-            int end = buffer.indexOf(STATS_END);
-            if (end == -1) return; // closing marker hasn't arrived yet — wait for more data
-            buffer.delete(0, end + STATS_END.length());
+            // The start marker is now at position 0: the span it opens stays in the buffer,
+            // unflushed, until its closing marker arrives. Only the closing marker is searched
+            // while it is open — a start marker inside the span's content is span content, not
+            // a new span, so scanning for it again would only cost and change nothing.
+            state.openSpanEnd = buffer.indexOf(THINK_START) == 0 ? THINK_END : STATS_END;
+            state.endSearchFrom = 0;
         }
     }
 
@@ -700,44 +774,57 @@ public class ChatJimmyLlmClient implements LlmClient {
 
     private record ParsedResponse(String content, JsonNode stats, String reasoning) {}
 
-    /** Mirrors the reference project's {@code parseJimmyResponse}: removes {@code <|think|>}
-     *  spans from the text (keeping their content as the reasoning, which the reference project
-     *  discards), then extracts the trailing {@code <|stats|>} JSON block (or its legacy
-     *  {@code <stats>} form). */
+    /**
+     * Mirrors the reference project's {@code parseJimmyResponse}: removes {@code <|think|>}
+     * spans from the text (keeping their content as the reasoning, which the reference project
+     * discards), then extracts the trailing {@code <|stats|>} JSON block (or its legacy
+     * {@code <stats>} form).
+     *
+     * <p>The think spans are removed in a single matcher pass that also collects the
+     * reasoning. This used to take two full scans of the response — a {@code find()} loop to
+     * gather the reasoning, then a {@code replaceAll} that copied the whole text minus the
+     * spans — and a response with a long reasoning span is a large text: the second scan and
+     * its full-size intermediate were pure rework of the first pass's work.
+     */
     private ParsedResponse parseUpstreamText(String raw) {
         String all = raw != null ? raw : "";
-        String reasoning = thinkSpans(all);
-        String text = THINK_RE.matcher(all).replaceAll("");
 
-        int statsStart = text.lastIndexOf(STATS_START);
-        int statsEnd = text.lastIndexOf(STATS_END);
+        StringBuilder text = new StringBuilder(all.length());
+        StringBuilder reasoning = new StringBuilder();
+        Matcher think = THINK_RE.matcher(all);
+        int last = 0;
+        while (think.find()) {
+            text.append(all, last, think.start());
+            appendThinkSpan(think.group(), reasoning);
+            last = think.end();
+        }
+        text.append(all, last, all.length());
+        String reasoningText = reasoning.length() == 0 ? null : reasoning.toString();
+        String withoutThink = text.toString();
+
+        int statsStart = withoutThink.lastIndexOf(STATS_START);
+        int statsEnd = withoutThink.lastIndexOf(STATS_END);
         if (statsStart == -1 || statsEnd == -1 || statsEnd < statsStart) {
-            Matcher legacy = LEGACY_STATS_RE.matcher(text);
+            Matcher legacy = LEGACY_STATS_RE.matcher(withoutThink);
             if (legacy.find()) {
                 JsonNode stats = tryParseJson(legacy.group(1));
-                String content = text.substring(0, legacy.start()) + text.substring(legacy.end());
-                return new ParsedResponse(content, stats, reasoning);
+                String content = withoutThink.substring(0, legacy.start()) + withoutThink.substring(legacy.end());
+                return new ParsedResponse(content, stats, reasoningText);
             }
-            return new ParsedResponse(text, null, reasoning);
+            return new ParsedResponse(withoutThink, null, reasoningText);
         }
 
-        JsonNode stats = tryParseJson(text.substring(statsStart + STATS_START.length(), statsEnd));
-        String content = text.substring(0, statsStart) + text.substring(statsEnd + STATS_END.length());
-        return new ParsedResponse(content, stats, reasoning);
+        JsonNode stats = tryParseJson(withoutThink.substring(statsStart + STATS_START.length(), statsEnd));
+        String content = withoutThink.substring(0, statsStart) + withoutThink.substring(statsEnd + STATS_END.length());
+        return new ParsedResponse(content, stats, reasoningText);
     }
 
-    /** The content of every {@code <|think|>} span, in order; {@code null} when there is none. */
-    private static String thinkSpans(String raw) {
-        StringBuilder out = new StringBuilder();
-        Matcher m = THINK_RE.matcher(raw);
-        while (m.find()) {
-            String span = m.group().substring(THINK_START.length(), m.group().length() - THINK_END.length()).strip();
-            if (!span.isEmpty()) {
-                if (out.length() > 0) out.append('\n');
-                out.append(span);
-            }
-        }
-        return out.length() == 0 ? null : out.toString();
+    /** Appends one matched {@code <|think|>} span's content to {@code reasoning}, skipping blank spans. */
+    private static void appendThinkSpan(String matchedSpan, StringBuilder reasoning) {
+        String span = matchedSpan.substring(THINK_START.length(), matchedSpan.length() - THINK_END.length()).strip();
+        if (span.isEmpty()) return;
+        if (reasoning.length() > 0) reasoning.append('\n');
+        reasoning.append(span);
     }
 
     private JsonNode tryParseJson(String s) {
@@ -749,8 +836,9 @@ public class ChatJimmyLlmClient implements LlmClient {
     }
 
     private LlmCompletion toLlmCompletion(ParsedResponse parsed) {
-        List<ToolCallEntry> toolCalls = parseToolCalls(parsed.content());
-        String text = stripToolCallsMarkers(parsed.content()).strip();
+        ToolCallsSplit split = splitToolCalls(parsed.content());
+        List<ToolCallEntry> toolCalls = parseToolCalls(split.firstBlock());
+        String text = split.stripped().strip();
 
         int promptTokens = intField(parsed.stats(), "prefill_tokens");
         int outputTokens = intField(parsed.stats(), "decode_tokens");
@@ -770,8 +858,45 @@ public class ChatJimmyLlmClient implements LlmClient {
                 toolCallJson, toolCallId, toolCalls, false, parsed.reasoning());
     }
 
-    private List<ToolCallEntry> parseToolCalls(String content) {
-        String block = extractToolCallsBlock(content);
+    /**
+     * The first tool-call block — marker form, or the fenced form when no marker form appears —
+     * and the content with every tool-call block removed.
+     *
+     * <p>One matcher pass per form, instead of the four scans this used to take (a find for
+     * extraction and a replaceAll for stripping, then both again for the fenced form): each
+     * pass removes its matches while remembering the first capture, so extraction and
+     * stripping share the scan. The fenced form runs over the marker-stripped text, exactly
+     * as the old two replaceAlls were applied in that order.
+     */
+    private record ToolCallsSplit(String firstBlock, String stripped) {}
+
+    private ToolCallsSplit splitToolCalls(String content) {
+        ReplaceAndKeepFirst byMarker = replaceAllKeepingFirst(TOOL_CALLS_RE, content);
+        ReplaceAndKeepFirst byFence = replaceAllKeepingFirst(FENCED_TOOL_CALL_RE, byMarker.stripped());
+        return new ToolCallsSplit(
+                byMarker.firstCapture() != null ? byMarker.firstCapture() : byFence.firstCapture(),
+                byFence.stripped());
+    }
+
+    /** One matcher pass: the first capture, stripped (or {@code null} when the pattern never
+     *  matched), and the input with every match removed. */
+    private record ReplaceAndKeepFirst(String firstCapture, String stripped) {}
+
+    private static ReplaceAndKeepFirst replaceAllKeepingFirst(Pattern pattern, String input) {
+        Matcher matcher = pattern.matcher(input);
+        StringBuilder stripped = new StringBuilder(input.length());
+        String firstCapture = null;
+        int last = 0;
+        while (matcher.find()) {
+            if (firstCapture == null) firstCapture = matcher.group(1).strip();
+            stripped.append(input, last, matcher.start());
+            last = matcher.end();
+        }
+        stripped.append(input, last, input.length());
+        return new ReplaceAndKeepFirst(firstCapture, stripped.toString());
+    }
+
+    private List<ToolCallEntry> parseToolCalls(String block) {
         if (block == null) return List.of();
         try {
             JsonNode arr = MAPPER.readTree(block);
@@ -790,19 +915,6 @@ public class ChatJimmyLlmClient implements LlmClient {
         } catch (Exception e) {
             return List.of();
         }
-    }
-
-    private String extractToolCallsBlock(String content) {
-        Matcher m = TOOL_CALLS_RE.matcher(content);
-        if (m.find()) return m.group(1).strip();
-        Matcher fenced = FENCED_TOOL_CALL_RE.matcher(content);
-        if (fenced.find()) return fenced.group(1).strip();
-        return null;
-    }
-
-    private String stripToolCallsMarkers(String content) {
-        String stripped = TOOL_CALLS_RE.matcher(content).replaceAll("");
-        return FENCED_TOOL_CALL_RE.matcher(stripped).replaceAll("");
     }
 
     private String buildLegacyToolCallJson(ToolCallEntry entry) {
