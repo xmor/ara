@@ -22,8 +22,10 @@ import java.util.function.Supplier;
  * <p>The encoded string, not the raw bytes: the string is exactly what is sent, it is immutable
  * in Java (a cached {@code byte[]} would have to be cloned back out on every hit, undoing half
  * the saving), and skipping the encode itself is the point. External (URI-backed) references
- * never reach this cache — they are handed to the provider as URIs — so every key here is a
- * content digest.
+ * never reach this cache — they are handed to the provider as URIs — and neither do derived ids
+ * (a PDF page {@code <digest>#p1}, a fitted copy {@code <digest>#fit}): they are named after
+ * their original, but their bytes depend on the client that made them, so the caller keeps
+ * them out and every key here is a content digest.
  *
  * <p>The key carries the encoding alongside the digest ({@code "b64:"} / {@code "text:"}): the
  * same bytes attached under two media types would otherwise share one entry, and the two

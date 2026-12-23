@@ -128,6 +128,41 @@ class MediaConversionTest {
         assertEquals(Base64.getEncoder().encodeToString(PDF_BYTES), sent.pdfFile().base64Data());
     }
 
+    /**
+     * A derived id ({@code <digest>#fit}, {@code <digest>#p1}) is named after its original, but each client makes its own
+     * bytes for it (PNG or JPEG, its resolution): the encoding must not be shared between them as if it were a digest.
+     */
+    @Test
+    void a_derived_id_is_encoded_from_the_bytes_of_this_call_not_from_an_earlier_one() {
+        String derived = "a".repeat(64) + "#fit";
+        MediaRef asPng = new MediaRef(derived, "image/png", "scan.png", 4, null);
+        MediaRef asJpeg = new MediaRef(derived, "image/jpeg", "scan.jpg", 3, null);
+        byte[] png = PNG_BYTES;
+        byte[] jpeg = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF};
+
+        ImageContent first = imageSent(asPng, ref -> png);
+        ImageContent second = imageSent(asJpeg, ref -> jpeg);
+
+        assertEquals(Base64.getEncoder().encodeToString(png), first.image().base64Data());
+        assertEquals(Base64.getEncoder().encodeToString(jpeg), second.image().base64Data(),
+                "the second client sends its own bytes, not the first one's under the same id");
+    }
+
+    @Test
+    void only_a_content_digest_counts_as_one() {
+        assertTrue(ToolConversionUtils.isDigest(MediaStore.digestOf(PNG_BYTES)));
+        assertFalse(ToolConversionUtils.isDigest(MediaStore.digestOf(PNG_BYTES) + "#p1"));
+        assertFalse(ToolConversionUtils.isDigest("pdf-1"));
+        assertFalse(ToolConversionUtils.isDigest(null));
+    }
+
+    private static ImageContent imageSent(MediaRef image, MediaResolver resolver) {
+        List<Content> contents = userContents(ToolConversionUtils.toNativeAwareChatMessages(
+                List.of(LlmMessage.user("read it", List.of(image))),
+                new LlmCallContext.Builder().mediaResolver(resolver).build(), fullyCapable()));
+        return assertInstanceOf(ImageContent.class, contents.get(contents.size() - 1));
+    }
+
     @Test
     void uri_backed_media_needs_no_store() {
         MediaRef remote = MediaRef.remote(

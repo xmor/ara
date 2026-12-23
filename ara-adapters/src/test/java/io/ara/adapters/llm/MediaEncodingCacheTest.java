@@ -15,6 +15,7 @@ import io.ara.core.llm.LlmCompletion;
 import io.ara.core.llm.LlmMessage;
 import io.ara.core.media.MediaRef;
 import io.ara.core.media.MediaResolver;
+import io.ara.core.media.MediaStore;
 import io.ara.core.media.MediaTypes;
 import io.ara.core.media.MediaTypes.MediaKind;
 
@@ -66,11 +67,12 @@ class MediaEncodingCacheTest {
     }
 
     /**
-     * A stored reference. The mediaId is a stand-in digest — the cache keys on it without
-     * verifying it, and the resolver here ignores it, so any unique string does.
+     * A stored reference. The mediaId has the shape of a digest (only a digest is cached: a derived id
+     * such as {@code <digest>#p1} is not) and is unique per call; the resolver here ignores it.
      */
     private static MediaRef stored(byte[] bytes, String mimeType, String name) {
-        return new MediaRef("digest-" + UUID.randomUUID(), mimeType, name, bytes.length, null);
+        return new MediaRef(MediaStore.digestOf(UUID.randomUUID().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)), mimeType, name,
+                bytes.length, null);
     }
 
     private static List<Content> userContents(byte[] bytes, MediaRef ref, AtomicInteger reads) {

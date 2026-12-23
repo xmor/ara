@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -367,8 +368,26 @@ public final class ToolConversionUtils {
     }
 
     private static String base64(MediaRef ref, MediaResolver resolver) {
-        return MEDIA_ENCODINGS.getOrCompute("b64:" + ref.mediaId(),
-                () -> Base64.getEncoder().encodeToString(resolver.bytesOf(ref)));
+        Supplier<String> encode = () -> Base64.getEncoder().encodeToString(resolver.bytesOf(ref));
+        return isDigest(ref.mediaId()) ? MEDIA_ENCODINGS.getOrCompute("b64:" + ref.mediaId(), encode) : encode.get();
+    }
+
+    /**
+     * Whether a media id is a content digest (what {@code MediaStore.digestOf} writes: 64 hex digits), so that its
+     * encoding can be shared. A derived id is not: a page drawn from a PDF ({@code <digest>#p1}) or a copy fitted for the
+     * model ({@code <digest>#fit}) is named after its original, and its bytes depend on the client that made it (PNG or
+     * JPEG, the resolution), so two clients can send different bytes under the same id.
+     */
+    static boolean isDigest(String mediaId) {
+        if (mediaId == null || mediaId.length() != 64) {
+            return false;
+        }
+        for (int i = 0; i < mediaId.length(); i++) {
+            if (Character.digit(mediaId.charAt(i), 16) < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String decodeText(MediaRef ref, MediaResolver resolver) {
@@ -381,8 +400,8 @@ public final class ToolConversionUtils {
                     "Text media '" + ref.name() + "' is URI-backed (" + ref.uri() + "); no provider "
                             + "accepts a text file by URI, so its bytes must be in the MediaStore");
         }
-        return MEDIA_ENCODINGS.getOrCompute("text:" + ref.mediaId(),
-                () -> new String(resolver.bytesOf(ref), StandardCharsets.UTF_8));
+        Supplier<String> decode = () -> new String(resolver.bytesOf(ref), StandardCharsets.UTF_8);
+        return isDigest(ref.mediaId()) ? MEDIA_ENCODINGS.getOrCompute("text:" + ref.mediaId(), decode) : decode.get();
     }
 
     /**
