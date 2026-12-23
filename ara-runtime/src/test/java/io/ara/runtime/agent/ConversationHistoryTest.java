@@ -3,6 +3,8 @@ package io.ara.runtime.agent;
 import io.ara.core.agent.ConversationTurn;
 import io.ara.core.agent.SessionId;
 import io.ara.core.agent.SessionStore;
+import io.ara.core.agent.ToolExchange;
+import io.ara.core.media.MediaRef;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -82,10 +84,11 @@ class ConversationHistoryTest {
             try {
                 started.await();
                 for (int i = 0; i < writes; i++) {
-                    // Both accessors must survive concurrent structural modification.
+                    // Every accessor must survive concurrent structural modification.
                     history.allTurns().forEach(ConversationTurn::userInput);
                     history.recentTurns(5).forEach(ConversationTurn::userInput);
                     history.size();
+                    history.mediaSeen().size();
                 }
             } catch (Throwable t) {
                 readerFailure.set(t);
@@ -94,7 +97,8 @@ class ConversationHistoryTest {
 
         started.countDown();
         for (int i = 0; i < writes; i++) {
-            history.addTurn("u" + i, "a" + i);
+            history.addTurn("u" + i, "a" + i,
+                    List.of(new MediaRef("id-" + i, "image/png", "m" + i, 1L, null)), List.of());
         }
         reader.join();
 
@@ -222,5 +226,81 @@ class ConversationHistoryTest {
         assertEquals(1, history.size());
         assertEquals(1, history.truncate(0));
         assertEquals(0, history.size());
+    }
+
+    @Test
+    void mediaSeen_tracksTurnAttachmentsAndToolCallMedia() {
+        ConversationHistory history = new ConversationHistory(SessionStore.noop(), SessionId.of("s1"));
+        MediaRef attached = new MediaRef("id-attached", "image/png", "attached.png", 1L, null);
+        MediaRef fromTool = new MediaRef("id-tool", "image/png", "from-tool.png", 1L, null);
+
+        history.addTurn("hi", "hello", List.of(attached),
+                List.of(new ToolExchange("crop", "{}", "ok", List.of(fromTool))));
+
+        assertEquals(List.of(attached, fromTool), history.mediaSeen(),
+                "the turn's attachments first, then the media its tool calls returned");
+    }
+
+    @Test
+    void mediaSeen_seededFromStoreLikeTheTurnsAre() {
+        SessionStore store = SessionStore.inMemory();
+        SessionId id = SessionId.of("s1");
+        MediaRef earlier = new MediaRef("id-earlier", "image/png", "earlier.png", 1L, null);
+        store.appendTurn(id, new ConversationTurn("u", "a", List.of(earlier), List.of()));
+
+        ConversationHistory history = new ConversationHistory(store, id);
+
+        assertEquals(List.of(earlier), history.mediaSeen());
+    }
+
+    @Test
+    void mediaSeen_forgetsTheMediaOfTruncatedTurns() {
+        ConversationHistory history = new ConversationHistory(SessionStore.noop(), SessionId.of("s1"));
+        MediaRef keep = new MediaRef("id-keep", "image/png", "keep.png", 1L, null);
+        MediaRef drop = new MediaRef("id-drop", "image/png", "drop.png", 1L, null);
+        MediaRef dropFromTool = new MediaRef("id-drop-tool", "image/png", "drop-tool.png", 1L, null);
+        history.addTurn("t1", "r1", List.of(keep), List.of());
+        history.addTurn("t2", "r2", List.of(drop),
+                List.of(new ToolExchange("t", "{}", "ok", List.of(dropFromTool))));
+
+        assertEquals(1, history.truncate(1));
+
+        assertEquals(List.of(keep), history.mediaSeen(),
+                "a truncated turn's attachments and tool media stop being visible");
+
+        MediaRef later = new MediaRef("id-later", "image/png", "later.png", 1L, null);
+        history.addTurn("t2b", "r2b", List.of(later), List.of());
+        assertEquals(List.of(keep, later), history.mediaSeen(),
+                "and new turns keep extending what is visible");
+    }
+
+    @Test
+    void mediaSeen_resetByClear() {
+        ConversationHistory history = new ConversationHistory(SessionStore.noop(), SessionId.of("s1"));
+        history.addTurn("t", "r", List.of(new MediaRef("id", "image/png", "a.png", 1L, null)), List.of());
+
+        history.clear();
+
+        assertEquals(List.of(), history.mediaSeen());
+    }
+
+    /**
+     * The read side of the media mirror: the snapshot is an immutable reference the writer
+     * swaps, so a read taken before a write is not disturbed by it and cannot be mutated
+     * either — the same contract {@link #allTurns()} has (see
+     * returnedListsAreImmutableSnapshots_notLiveViews).
+     */
+    @Test
+    void mediaSeen_snapshotsAreImmutableAndDoNotMove() {
+        ConversationHistory history = new ConversationHistory(SessionStore.noop(), SessionId.of("s1"));
+        history.addTurn("t1", "r1", List.of(new MediaRef("id-1", "image/png", "a.png", 1L, null)), List.of());
+
+        List<MediaRef> snapshot = history.mediaSeen();
+        history.addTurn("t2", "r2", List.of(new MediaRef("id-2", "image/png", "b.png", 1L, null)), List.of());
+
+        assertEquals(1, snapshot.size(), "a snapshot must not observe media added after it was taken");
+        assertThrows(UnsupportedOperationException.class,
+                () -> snapshot.add(new MediaRef("id-3", "image/png", "c.png", 1L, null)));
+        assertEquals(2, history.mediaSeen().size(), "and the new media is visible to new reads");
     }
 }

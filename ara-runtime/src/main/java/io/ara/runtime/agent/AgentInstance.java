@@ -508,15 +508,14 @@ public final class AgentInstance implements AraAgent, SessionHistoryAware, RunSt
      * Every media this session has already had in front of it: the attachments of this task, those of every
      * recorded turn, the media earlier tool calls returned, and, for a run resumed from a checkpoint, the media
      * in the memory the checkpoint saved (this run's own, before it was suspended).
+     *
+     * <p>The history's share is a single reference read ({@code ConversationHistory.mediaSeen}),
+     * not a per-turn walk: the flat list is kept in step with the turns there, so a long session
+     * no longer pays O(turns + exchanges) under the session lock on every task.
      */
     private static List<MediaRef> mediaSeenBy(AgentTask task, AgentSession session) {
         List<MediaRef> seen = new ArrayList<>(task.media());
-        for (ConversationTurn turn : session.conversationHistory().allTurns()) {
-            seen.addAll(turn.media());
-            for (ToolExchange exchange : turn.toolCalls()) {
-                seen.addAll(exchange.media());
-            }
-        }
+        seen.addAll(session.conversationHistory().mediaSeen());
         task.resumeCheckpoint().ifPresent(checkpoint -> {
             if (checkpoint.workingMemory() != null) {
                 checkpoint.workingMemory().forEach(message -> seen.addAll(message.media()));

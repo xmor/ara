@@ -35,8 +35,9 @@ import java.util.concurrent.locks.ReentrantLock;
  * #truncate}) are serialised by {@link #writeLock} — a {@link ReentrantLock} rather than
  * a monitor, so a slow {@link SessionStore#appendTurn} call pins the writer's carrier
  * thread only while it holds the lock, and never any reader's. Reads ({@link
- * #recentTurns}, {@link #allTurns}, {@link #size}) never take any lock at all: they take
- * the {@code turns} reference and see an <em>immutable</em> list no writer can ever
+ * #recentTurns}, {@link #allTurns}, {@link #size}, {@link #mediaSeen}) never take any
+ * lock at all: they take the {@code turns}/{@code seenMedia} references and see an
+ * <em>immutable</em> list no writer can ever
  * mutate — no copying, no locking, no risk of {@link
  * java.util.ConcurrentModificationException}. A read observes the history as of one
  * instant: everything before or everything after a concurrent write, never a mix.
@@ -71,6 +72,28 @@ public final class ConversationHistory {
 
     /** The turns, oldest first: readers take the reference, writers swap it under {@link #writeLock}. */
     private final AtomicReference<List<ConversationTurn>> turns;
+    /**
+     * The media every recorded turn has carried — its attachments, then the media of each of
+     * its tool calls — in recording order, kept in step with {@link #turns}.
+     *
+     * <p>Why it exists: the per-task visible-media set ({@code AgentInstance.mediaSeenBy})
+     * used to derive exactly this by walking every turn and tool exchange on every task —
+     * O(turns + exchanges) per task, O(n²) over a session's life, and paid under the
+     * session's execution lock. Keeping the flat list in step with the turns turns that walk
+     * into a single immutable reference: the per-task cost drops to populating the access
+     * map, which is proportional to the media actually present, not to the turn count.
+     *
+     * <p>A list, not a set, on purpose: a media id can recur across turns (the same
+     * attachment sent again), the consumer deduplicates by id into a map anyway, and a set
+     * would hash every add and every read for a deduplication this class does not need.
+     *
+     * <p>Swapped under {@link #writeLock} together with {@link #turns}, so a write to one is
+     * never committed without the other. A reader takes the two references separately, so
+     * across two reads it may see the media list from one instant and the turns from
+     * another — each half is a valid snapshot of the history, never a torn one, and no
+     * caller consumes the two together.
+     */
+    private final AtomicReference<List<MediaRef>> seenMedia;
     private final SessionStore store;
     private final SessionId sessionId;
     /** Serialises {@link #addTurn}/{@link #clear}/{@link #truncate} against each other. Dedicated object so callers cannot lock on us. */
@@ -82,6 +105,26 @@ public final class ConversationHistory {
         // copyOf: the store contract does not promise the returned list is immutable, and
         // the reference this seeds is held for the session's whole life.
         this.turns     = new AtomicReference<>(List.copyOf(store.loadTurns(sessionId)));
+        this.seenMedia = new AtomicReference<>(
+                Collections.unmodifiableList(mediaOfAll(this.turns.get())));
+    }
+
+    /** The flat media of every turn in order: each turn's attachments, then its tool calls' media. */
+    private static List<MediaRef> mediaOfAll(List<ConversationTurn> turns) {
+        List<MediaRef> media = new ArrayList<>();
+        for (ConversationTurn turn : turns) {
+            media.addAll(mediaOf(turn));
+        }
+        return media;
+    }
+
+    /** The flat media of one turn: its attachments, then the media of each recorded tool call. */
+    private static List<MediaRef> mediaOf(ConversationTurn turn) {
+        List<MediaRef> media = new ArrayList<>(turn.media());
+        for (ToolExchange exchange : turn.toolCalls()) {
+            media.addAll(exchange.media());
+        }
+        return media;
     }
 
     /**
@@ -115,10 +158,19 @@ public final class ConversationHistory {
             next.addAll(current);
             next.add(turn);
             turns.set(Collections.unmodifiableList(next));
+            seenMedia.set(appendMedia(seenMedia.get(), mediaOf(turn)));
             store.appendTurn(sessionId, turn);
         } finally {
             writeLock.unlock();
         }
+    }
+
+    /** The media of {@code current} plus {@code added}, as a fresh immutable list — the same O(size) copy the turn list already pays. */
+    private static List<MediaRef> appendMedia(List<MediaRef> current, List<MediaRef> added) {
+        List<MediaRef> next = new ArrayList<>(current.size() + added.size());
+        next.addAll(current);
+        next.addAll(added);
+        return Collections.unmodifiableList(next);
     }
 
     /**
@@ -170,6 +222,9 @@ public final class ConversationHistory {
                 kept.forEach(turn -> store.appendTurn(sessionId, turn));
             }
             turns.set(kept);
+            // The dropped turns' media must stop being visible: rebuild from what stayed.
+            // Truncate is a rare user action, so this walk is paid only then.
+            seenMedia.set(Collections.unmodifiableList(mediaOfAll(kept)));
             return dropped;
         } finally {
             writeLock.unlock();
@@ -181,8 +236,18 @@ public final class ConversationHistory {
         writeLock.lock();
         try {
             turns.set(List.of());
+            seenMedia.set(List.of());
         } finally {
             writeLock.unlock();
         }
+    }
+
+    /**
+     * The media every recorded turn has carried, oldest first — the flat set the per-task
+     * visible-media view is built from. The reference itself, like {@link #allTurns()}:
+     * immutable, O(1), and lock-free.
+     */
+    public List<MediaRef> mediaSeen() {
+        return seenMedia.get();
     }
 }
